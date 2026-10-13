@@ -16,3 +16,5 @@ pub mod logging;
 pub mod platform;
 pub mod protocol;
 pub mod provider;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod stats_store;

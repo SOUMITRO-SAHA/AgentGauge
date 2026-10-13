@@ -51,6 +51,21 @@ impl ProviderKind {
             Self::Antigravity => "antigravity cli",
         }
     }
+
+    /// The kind a stored identifier names, or none when it names nothing this
+    /// build knows, so a row written by another build is never misread.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "codex" => Some(Self::Codex),
+            "zai" => Some(Self::Zai),
+            "minimax" => Some(Self::Minimax),
+            "kimi" => Some(Self::Kimi),
+            "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
 }
 
 /// How fresh a reading is, and where it came from.
@@ -1010,7 +1025,12 @@ mod tests {
 
     #[test]
     fn every_provider_tag_matches_the_serde_wire_value() {
-        for kind in [ProviderKind::Zai, ProviderKind::Minimax, ProviderKind::Kimi] {
+        for kind in [
+            ProviderKind::Zai,
+            ProviderKind::Minimax,
+            ProviderKind::Kimi,
+            ProviderKind::Antigravity,
+        ] {
             assert_eq!(
                 serde_json::to_value(kind).expect("serializes"),
                 serde_json::json!(kind.as_str()),
@@ -1018,6 +1038,25 @@ mod tests {
                 kind.as_str()
             );
         }
+    }
+
+    #[test]
+    fn every_provider_kind_round_trips_through_its_tag() {
+        for kind in [
+            ProviderKind::Codex,
+            ProviderKind::Zai,
+            ProviderKind::Minimax,
+            ProviderKind::Kimi,
+            ProviderKind::Antigravity,
+        ] {
+            assert_eq!(
+                ProviderKind::from_str(kind.as_str()),
+                Some(kind),
+                "{} must name itself back",
+                kind.as_str()
+            );
+        }
+        assert_eq!(ProviderKind::from_str("evil"), None);
     }
 
     #[test]
