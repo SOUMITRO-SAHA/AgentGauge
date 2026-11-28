@@ -25,13 +25,16 @@ bun run build:mac
 bun run build:install
 
 bun run clean:widget                      # remove widget build output (both configurations)
+bun run widget:refresh                    # restart the installed widget's extension and host so placed widgets render the installed binary
 ```
 
 The extension **must** be built from a real Xcode app-extension target
 (`com.apple.product-type.app-extension`).
 `widget:build` only compiles the extension; it does not update the `.appex`
 inside an already installed app. To deliver UI changes to the Release widget,
-rebuild and embed with `bun run build:mac`, then launch that bundle. For the
+rebuild and embed with `bun run build:mac`, then launch that bundle.
+`build:install` runs the refresh itself; run `widget:refresh` on its own when
+a placed widget keeps showing a stale reading after an app update. For the
 separate Dev widget, `bun run widget:dev` embeds the Debug extension; WidgetKit
 may continue displaying a cached timeline until macOS reloads it.
 
