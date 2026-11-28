@@ -219,8 +219,9 @@ export function statsTabsFrom(
  *
  * Distinct from [`tabsFrom`], which Automation shares and which must keep
  * listing plans only: a rollover monitor has nothing to watch on a provider
- * that reports no windows. Antigravity's tab here reads windows it cannot
- * have, so its body says why and points at Stats.
+ * that reports no account-wide window. Antigravity's tab renders the windows
+ * its own `/usage` command reports and points at Stats for its session
+ * record.
  */
 export function usageTabsFrom(
   subscriptions: readonly Ipc.CodingSubscription[],
