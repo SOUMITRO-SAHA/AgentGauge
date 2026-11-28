@@ -29,6 +29,12 @@ if ! [ -d "${built_bundle}" ]; then
 fi
 
 printf '==> Removing every previous AgentGauge install\n'
+previous_appex_plist="${installed_bundle}/Contents/PlugIns/AIStatsWidget.appex/Contents/Info.plist"
+previous_widget_version=""
+if [ -f "${previous_appex_plist}" ]; then
+  previous_widget_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${previous_appex_plist}")"
+  printf '==> Previous production widget version: %s\n' "${previous_widget_version}"
+fi
 bash "${script_dir}/uninstall-agentgauge.sh"
 
 printf '==> Installing %s\n' "${installed_bundle}"
@@ -40,5 +46,8 @@ codesign --verify --deep --strict "${installed_bundle}"
 
 printf '==> Launching %s\n' "${installed_bundle}"
 open "${installed_bundle}"
+
+printf '==> Refreshing the OS-registered widget\n'
+bash "${script_dir}/refresh-widgets.sh" "${previous_widget_version}"
 
 printf 'Done. The app re-registers its background service on launch.\n'
