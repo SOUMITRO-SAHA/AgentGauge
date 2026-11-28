@@ -2000,9 +2000,12 @@ export async function dashboardWithStatsTrends(): Promise<void> {
  * `agy -p /usage` (two model families × five-hour and weekly), with no
  * single five-hour window promoted. The account read carries the session
  * record with no token fields at all, exactly the shape `sessions.rs`
- * produces.
+ * produces — or, with `sessions: "absent"`, the `local: null` answer the
+ * provider gives a machine the CLI has never recorded a session on.
  */
-export async function dashboardWithAntigravity(): Promise<void> {
+export async function dashboardWithAntigravity(
+  options: { readonly sessions?: "recorded" | "absent" } = {},
+): Promise<void> {
   await boot({
     visible: false,
     usage: liveSnapshot(),
@@ -2122,28 +2125,31 @@ export async function dashboardWithAntigravity(): Promise<void> {
         modelDailyUsage: [],
         cacheStats: null,
         dailyUsageBuckets: [],
-        local: {
-          models: [],
-          modelDays: [],
-          projects: [],
-          days: [],
-          sessionDays: [
-            { day: "2026-11-21", sessions: 1 },
-            { day: "2026-11-24", sessions: 2 },
-            { day: "2026-11-25", sessions: 3 },
-            { day: "2026-11-26", sessions: 1 },
-          ],
-          medianTokensPerSession: null,
-          compactions: null,
-          costUsd: 0,
-          unpricedTokens: 0,
-          sessions: 7,
-          filesScanned: 14,
-          filesUnreadable: 0,
-          filesCompressed: 0,
-          firstDay: "2026-11-21",
-          lastDay: "2026-11-26",
-        },
+        local:
+          options.sessions === "absent"
+            ? null
+            : {
+                models: [],
+                modelDays: [],
+                projects: [],
+                days: [],
+                sessionDays: [
+                  { day: "2026-11-21", sessions: 1 },
+                  { day: "2026-11-24", sessions: 2 },
+                  { day: "2026-11-25", sessions: 3 },
+                  { day: "2026-11-26", sessions: 1 },
+                ],
+                medianTokensPerSession: null,
+                compactions: null,
+                costUsd: 0,
+                unpricedTokens: 0,
+                sessions: 7,
+                filesScanned: 14,
+                filesUnreadable: 0,
+                filesCompressed: 0,
+                firstDay: "2026-11-21",
+                lastDay: "2026-11-26",
+              },
       },
     },
   });

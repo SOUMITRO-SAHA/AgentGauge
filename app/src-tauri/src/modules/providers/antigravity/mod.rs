@@ -13,7 +13,8 @@ pub(crate) mod usage;
 
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::domain::{
-    AccountUsage, AccountUsageSummary, KickoffModelInfo, PlanKind, ProviderKind, UsageSnapshot,
+    AccountUsage, AccountUsageSummary, KickoffModelInfo, LocalUsage, PlanKind, ProviderKind,
+    UsageSnapshot,
 };
 use crate::shared::error::Error;
 use crate::shared::provider::{PingOutcome, Provider, ProviderStatus};
@@ -76,8 +77,13 @@ impl Provider for AntigravityProvider {
     }
 
     /// The account read is the machine's own Antigravity session record.
-    /// With no record at all this stays the "unsupported" answer rather than
-    /// an empty panel, matching how the local-only coding plans behave.
+    ///
+    /// An absent record is an answer, not a failure: the read succeeds with
+    /// no local data so Stats can say the record is empty rather than broken.
+    /// That distinction matters here more than on the local-only coding
+    /// plans, whose tabs follow a connection: this tab is detection-gated,
+    /// so an installed CLI with no sessions yet is a common, real state.
+    /// Only a machine with no home directory at all stays refused.
     fn read_account_usage(&self) -> Result<AccountUsage, Error> {
         let Some(home) = sessions::gemini_home() else {
             return Err(coding_plan::unsupported(
@@ -85,18 +91,10 @@ impl Provider for AntigravityProvider {
                 "account activity",
             ));
         };
-        sessions::read_sessions(&home)
-            .map(|local| AccountUsage {
-                fetched_at: Clock::now_ms(&SystemClock),
-                summary: AccountUsageSummary::default(),
-                daily_usage_buckets: Vec::new(),
-                models: Vec::new(),
-                model_daily_usage: Vec::new(),
-                cache_stats: None,
-                local: Some(local),
-                window_days: None,
-            })
-            .ok_or_else(|| coding_plan::unsupported(ProviderKind::Antigravity, "account activity"))
+        Ok(account_usage_from(
+            sessions::read_sessions(&home),
+            Clock::now_ms(&SystemClock),
+        ))
     }
 
     fn account(&self) -> Result<Option<PlanKind>, Error> {
@@ -127,6 +125,22 @@ impl Provider for AntigravityProvider {
             ProviderKind::Antigravity,
             "a kickoff",
         ))
+    }
+}
+
+/// The account usage an Antigravity session record answers with: no
+/// provider-reported analytics at all, and the local reading only when the
+/// machine holds one.
+fn account_usage_from(local: Option<LocalUsage>, now_ms: i64) -> AccountUsage {
+    AccountUsage {
+        fetched_at: now_ms,
+        summary: AccountUsageSummary::default(),
+        daily_usage_buckets: Vec::new(),
+        models: Vec::new(),
+        model_daily_usage: Vec::new(),
+        cache_stats: None,
+        local,
+        window_days: None,
     }
 }
 
@@ -258,6 +272,32 @@ mod tests {
             Provider::read_local_usage(&AntigravityProvider::new()),
             None
         );
+    }
+
+    #[test]
+    fn an_empty_home_reads_as_an_absent_record_not_a_refusal() {
+        let home = std::env::temp_dir().join("antigravity-provider-absent-home");
+        std::fs::create_dir_all(&home).expect("empty home");
+        let usage = account_usage_from(sessions::read_sessions(&home), 1_700_000_000);
+        assert_eq!(usage.fetched_at, 1_700_000_000);
+        assert!(usage.local.is_none());
+        assert!(usage.models.is_empty());
+        assert!(usage.daily_usage_buckets.is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_session_record_answers_with_local_usage() {
+        let home = std::env::temp_dir().join("antigravity-provider-recorded-home");
+        let conversations = home.join("antigravity-cli/conversations");
+        std::fs::create_dir_all(&conversations).expect("conversations dir");
+        std::fs::write(conversations.join("session.db"), b"placeholder").expect("session file");
+        let usage = account_usage_from(sessions::read_sessions(&home), 1_700_000_000);
+        assert!(usage
+            .local
+            .as_ref()
+            .is_some_and(|local| local.sessions == 1));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]

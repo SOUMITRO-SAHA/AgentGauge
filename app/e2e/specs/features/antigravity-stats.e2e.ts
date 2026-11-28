@@ -77,6 +77,37 @@ describe("Antigravity local session stats", () => {
     expect(row.cost).toBe("No cost recorded");
   });
 
+  it("answers a detected CLI with no session records as an absent record, not a failure", async () => {
+    await dashboardWithAntigravity({ sessions: "absent" });
+    await gotoView("stats");
+
+    await clickDisplayed('[data-testid="stats-tab-antigravity"]');
+    await expectDisplayed('[data-testid="stats-antigravity-empty"]');
+    expect(
+      await browser.execute(
+        () =>
+          document
+            .querySelector('[data-testid="stats-antigravity-empty"]')
+            ?.textContent?.replace(/\s+/g, " ") ?? "",
+      ),
+    ).toContain("No Antigravity session records");
+
+    await clickDisplayed('[data-testid="stats-tab-all"]');
+    await expectDisplayed('[data-testid="stats-plan-row-antigravity"]');
+    const row = await browser.execute(() => {
+      const read = (id: string) =>
+        document
+          .querySelector(`[data-testid="${id}"]`)
+          ?.textContent?.replace(/\s+/g, " ") ?? "";
+      return {
+        tokens: read("stats-plan-row-antigravity-tokens"),
+        coverage: read("stats-plan-row-antigravity-source"),
+      };
+    });
+    expect(row.tokens).toBe("No token history");
+    expect(row.coverage).toBe("No session record on this machine yet.");
+  });
+
   it("shows quota windows on the Usage tab while the CLI is detected", async () => {
     await dashboardWithAntigravity();
     await gotoView("home");

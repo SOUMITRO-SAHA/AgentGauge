@@ -604,6 +604,9 @@ function coverageOf(
       ? `provider window · ${account.windowDays} days`
       : "provider account total";
   }
+  if (kind === "antigravity") {
+    return "No session record on this machine yet.";
+  }
   return kind === "codex" || kind === "zai"
     ? "Provider reports no token history."
     : "No token history from this plan.";
