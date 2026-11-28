@@ -24,6 +24,7 @@
     "widget:build": "./src-tauri/widget/build-widget.sh build",
     "widget:embed": "./src-tauri/widget/build-widget.sh embed",
     "widget:dev": "bun scripts/widget-dev.ts",
+    "widget:dev:clean": "bash scripts/clean-widget-dev.sh",
     "build:mac": "tauri build --bundles app && ./src-tauri/widget/build-widget.sh all ./src-tauri/target/release/bundle/macos/AgentGauge.app",
     "build:install": "bash scripts/build-install-agentgauge.sh"
   },
