@@ -69,8 +69,11 @@ bun run widget:dev:clean
 ```
 
 It quits the Dev app, removes its background LaunchAgent, the Dev app bundle,
-every `-dev` data file, the dev log directory, and the dev sandbox container.
-The production install is never touched. A Dev widget already placed on the
+every `-dev` data file, the dev log directory, and the dev sandbox container,
+then deregisters the dev extension from pluginkit and LaunchServices and
+verifies no trace remains — so the widget gallery stops listing it. Reopen
+the gallery if its list was already open. The production install is never
+touched. A Dev widget already placed on the
 desktop must still be removed by hand (long-press → Remove Widget): macOS owns
 placement, and while the dev worker is cleared its refreshes will fail with
 "Refresh failed" rather than show invented numbers.

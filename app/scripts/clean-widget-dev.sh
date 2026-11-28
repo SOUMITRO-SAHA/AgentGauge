@@ -64,6 +64,10 @@ if [ -d "${dev_app_bundle}" ]; then
   record "App bundle ${dev_app_bundle}"
 fi
 
+printf '==> Deregistering the Dev extension from pluginkit and LaunchServices\n'
+pluginkit -r "${dev_appex}" 2>/dev/null || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${dev_app_bundle}" 2>/dev/null || true
+
 printf '==> Removing Dev data files\n'
 dev_data=("${support_dir}"/widget-*-dev.* "${support_dir}"/kickoff-dev.json "${support_dir}"/background-service-dev.lock)
 for file in ${dev_data[@]+"${dev_data[@]}"}; do
@@ -91,6 +95,18 @@ if [ -n "${removed}" ]; then
 else
   printf '==> Nothing to remove; the dev build was already clear.\n'
 fi
+
+printf '==> Verifying no system trace of the dev widget remains\n'
+if [ -n "$(pluginkit -m -i "${dev_identifier}" 2>/dev/null || true)" ]; then
+  printf 'pluginkit still lists %s; reopen the widget gallery to refresh its list.\n' "${dev_identifier}" >&2
+  exit 1
+fi
+ls_traces="$(/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -dump 2>/dev/null | grep -ic widgetdev || true)"
+if [ "${ls_traces}" -ne 0 ]; then
+  printf 'LaunchServices still lists the dev app; reopen the widget gallery to refresh its list.\n' >&2
+  exit 1
+fi
+printf 'Verified: pluginkit and LaunchServices carry no dev widget trace.\n'
 
 printf '==> One manual step remains: remove the placed AgentGauge Dev widget by hand\n'
 printf '    (long-press the widget on the desktop, then Remove Widget) — macOS owns\n'
