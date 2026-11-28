@@ -13,6 +13,14 @@ This builds and launches the isolated **AgentGauge Dev** app, registers its
 sandboxed widget extension with LaunchServices, and watches Swift and Rust
 widget sources. Stop the watcher with `Ctrl-C`.
 
+After testing, `bun run widget:dev:clean` clears the dev build completely —
+the Dev app, its background LaunchAgent, its extension processes, every
+`-dev` data file, the dev log directory, the dev sandbox container, and its
+pluginkit/LaunchServices registrations, verified to leave no trace so the
+widget gallery stops listing it. A placed Dev widget must still be removed
+by hand: macOS owns placement, and with the dev worker cleared its refreshes
+fail honestly instead of showing invented numbers.
+
 For previews, open `app/src-tauri/widget/AIStatsWidget.xcodeproj` and
 `app/src-tauri/widget/Sources/UsageWidget.swift`.
 
