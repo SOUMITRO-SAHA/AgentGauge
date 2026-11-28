@@ -377,22 +377,68 @@ fn duration_mins(window: &str) -> Option<i64> {
     }
 }
 
-/// Parses Antigravity's RFC3339 UTC reset time (`2026-11-26T17:55:40Z`) into
-/// Unix seconds. The repo carries no date-time dependency, so this is the
-/// inverse of `civil_from_days` in `sessions.rs`.
+/// Parses an RFC3339 timestamp into Unix seconds: `2026-11-26T17:55:40Z`,
+/// with optional fractional seconds and a `Z` or numeric (`+05:30`) offset.
+///
+/// The repo carries no date-time dependency, so this is the inverse of
+/// `civil_from_days` in `sessions.rs`: a fractional part truncates, an
+/// offset east of UTC subtracts, and anything that is not RFC3339 yields
+/// nothing rather than a wrong instant.
 fn parse_rfc3339_utc(timestamp: &str) -> Option<i64> {
-    let mut parts = timestamp.split(['-', 'T', ':', 'Z']);
+    let (date, time) = timestamp.split_once('T')?;
+    let (year, month, day) = parse_date(date)?;
+    let (local_time, offset_secs) = split_offset(time)?;
+    let seconds_of_day = parse_seconds_of_day(local_time)?;
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + seconds_of_day - offset_secs)
+}
+
+/// The calendar date half of a timestamp, `YYYY-MM-DD`.
+fn parse_date(date: &str) -> Option<(i64, u32, u32)> {
+    let mut parts = date.split('-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: u32 = parts.next()?.parse().ok()?;
     let day: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+/// Splits the time-of-day from its UTC designator, returning the local time
+/// and the offset east of UTC it names.
+fn split_offset(time: &str) -> Option<(&str, i64)> {
+    if let Some(local) = time.strip_suffix('Z') {
+        return Some((local, 0));
+    }
+    let split = time.find(['+', '-'])?;
+    let (local, offset) = time.split_at(split);
+    let sign: i64 = if offset.starts_with('-') { -1 } else { 1 };
+    let mut parts = offset[1..].split(':');
+    let hours: i64 = parts.next()?.parse().ok()?;
+    let minutes: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(0..=23).contains(&hours) || !(0..=59).contains(&minutes) {
+        return None;
+    }
+    Some((local, sign * (hours * 3_600 + minutes * 60)))
+}
+
+/// The seconds since midnight of an `HH:MM:SS` local time. A fractional
+/// part is accepted and truncated.
+fn parse_seconds_of_day(local_time: &str) -> Option<i64> {
+    let whole = local_time.split('.').next()?;
+    let mut parts = whole.split(':');
     let hour: i64 = parts.next()?.parse().ok()?;
     let minute: i64 = parts.next()?.parse().ok()?;
     let second: i64 = parts.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if parts.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
         return None;
     }
-    let days = days_from_civil(year, month, day);
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+    Some(hour * 3_600 + minute * 60 + second)
 }
 
 /// Days since the Unix epoch for a proleptic Gregorian date
@@ -589,6 +635,36 @@ mod tests {
             Some(1_709_208_000)
         );
         assert_eq!(parse_rfc3339_utc("not a time"), None);
+    }
+
+    #[test]
+    fn rfc3339_fractional_seconds_and_offsets_convert_to_unix_seconds() {
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-26T17:55:40.483Z"),
+            Some(1_795_715_740)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-26T17:55:40+05:30"),
+            Some(1_795_695_940)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-26T12:25:40-05:30"),
+            Some(1_795_715_740)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-26T17:55:40+00:00"),
+            Some(1_795_715_740)
+        );
+    }
+
+    #[test]
+    fn malformed_rfc3339_times_yield_nothing() {
+        assert_eq!(parse_rfc3339_utc("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_rfc3339_utc("2026-11-26T24:00:00Z"), None);
+        assert_eq!(parse_rfc3339_utc("2026-11-26T17:61:40Z"), None);
+        assert_eq!(parse_rfc3339_utc("2026-11-26T17:55:40+25:00"), None);
+        assert_eq!(parse_rfc3339_utc("2026-11-26"), None);
+        assert_eq!(parse_rfc3339_utc(""), None);
     }
 
     #[test]
