@@ -178,10 +178,10 @@ jobs:
             "$artifact_dir/AgentGauge-universal.dmg" \
             "$artifact_dir/latest.json" \
             "$artifact_dir/latest-macos.json" \
-            "$artifact_dir/AgentGauge-${version}-Apple-Silicon-arm64.dmg" \
-            "$artifact_dir/AgentGauge-${version}-Apple-Silicon-arm64.dmg.sha256" \
-            "$artifact_dir/AgentGauge-${version}-Intel-x86_64.dmg" \
-            "$artifact_dir/AgentGauge-${version}-Intel-x86_64.dmg.sha256"
+            "app/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/AgentGauge-${version}-Apple-Silicon-arm64.dmg" \
+            "app/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/AgentGauge-${version}-Apple-Silicon-arm64.dmg.sha256" \
+            "app/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/AgentGauge-${version}-Intel-x86_64.dmg" \
+            "app/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/AgentGauge-${version}-Intel-x86_64.dmg.sha256"
           gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
 
       - name: Publish Homebrew Cask
