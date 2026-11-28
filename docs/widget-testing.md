@@ -46,6 +46,13 @@ If an already-running watcher misses a Swift file change, rerun it to rebuild
 and embed; a successful Xcode build by itself cannot change a placed widget.
 macOS controls the actual redraw timing and may keep an old rendered timeline.
 
+Replacing an installed app bundle does not update its placed widget either:
+the running extension process survives the replacement at the same path.
+`bun run widget:refresh` restarts that extension and the widget host,
+re-registers the extension with pluginkit, and verifies the registration
+matches the installed bundle. `bun run build:install` runs it automatically;
+run it on its own after replacing an app bundle by hand.
+
 ## Check the native widget
 
 The app queries WidgetCenter **in-process** through
@@ -108,7 +115,7 @@ bridge that will not load, a truncated reply, or a query chronod never answered.
    intermediate loading frame or delay a redraw; it does not offer a guaranteed
    continuous animation while an App Intent is running.
 5. Confirm unavailable quotas show no fabricated values.
-6. Rebuild or refresh and confirm the widget updates when WidgetKit reloads it.
+6. Rebuild or refresh (`bun run widget:refresh`) and confirm the widget updates when WidgetKit reloads it.
 7. Confirm the sidebar's setup action appears within ~10s of removing the widget
     again, without pressing Refresh.
 8. With only the Dev widget placed, open the packaged Release app: it must report
