@@ -78,7 +78,7 @@ If a task is primarily research (spike, investigation, literature review, librar
 
 This is an early-stage Tauri 2 desktop app and native-widget project named **AgentGauge**, for AI coding-harness usage and status. The primary platform goals are macOS, Windows, and Linux.
 
-The app reads Codex through `codex app-server` and connected Z.AI, MiniMax, and Kimi coding-plan usage through OpenCode. Rollover detection and opt-in kickoff are Codex-only. The native widget is a macOS WidgetKit extension that switches among providers with readable 5-hour or weekly quotas; macOS owns its placement. The app's executable is `agentgauge`; polling runs inside that desktop process and is not a separately installed service. Do not describe other harnesses as integrated unless the code actually implements them, and do not claim Windows or Linux verification — only macOS has been exercised.
+The app reads Codex through `codex app-server`, connected Z.AI, MiniMax, and Kimi coding-plan usage through OpenCode, and the Antigravity CLI (`agy`) through its own documented `/usage` command plus its local session record. Rollover detection and opt-in kickoff are Codex-only. The native widget is a macOS WidgetKit extension that switches among providers with readable 5-hour or weekly quotas — Antigravity renders per-family quota pools instead of a single account-wide pair — and macOS owns its placement. The app's executable is `agentgauge`; polling runs inside that desktop process and is not a separately installed service. Do not describe other harnesses as integrated unless the code actually implements them, and do not claim Windows or Linux verification — only macOS has been exercised.
 
 ## A 5-hour window cannot be restarted by a prompt
 
