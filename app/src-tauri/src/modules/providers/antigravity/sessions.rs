@@ -271,11 +271,11 @@ fn has_required_columns(connection: &Connection) -> bool {
 ///
 /// Antigravity stores datetimes as text (`2026-11-26 09:12:57.48+00:00`);
 /// like the Codex rollout reader, the day is the leading `YYYY-MM-DD`, and a
-/// sentinel or malformed time yields nothing rather than a wrong day.
+/// sentinel, malformed, or non-ASCII time yields nothing rather than a wrong
+/// day.
 fn recorded_day(timestamp: &str) -> Option<String> {
-    let day = &timestamp[..timestamp.len().min(10)];
-    if day.len() == 10
-        && day.as_bytes()[4] == b'-'
+    let day = timestamp.get(..10)?;
+    if day.as_bytes()[4] == b'-'
         && day.as_bytes()[7] == b'-'
         && day[..4].parse::<u32>().map(|year| year >= PLAUSIBLE_YEAR) == Ok(true)
     {
@@ -381,6 +381,12 @@ mod tests {
         assert_eq!(recorded_day("0001-01-01 00:00:00+00:00"), None);
         assert_eq!(recorded_day("not a timestamp"), None);
         assert_eq!(recorded_day(""), None);
+    }
+
+    #[test]
+    fn a_non_ascii_timestamp_yields_no_day_rather_than_panicking() {
+        assert_eq!(recorded_day("2026-11-2é 09:12:57+00:00"), None);
+        assert_eq!(recorded_day("é026-11-2é 09:12:57+00:00"), None);
     }
 
     #[test]
