@@ -4,6 +4,26 @@ All notable changes to AgentGauge are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Antigravity CLI integration:** `agy` is detected like the other harnesses
+  (`--version`, with `AGENTGAUGE_ANTIGRAVITY_PATH` override); its quota windows
+  are read from its own documented `/usage` command (an internal command that
+  consumes no quota); its local session record supplies Stats session
+  statistics (sessions per day, with no token or cost figures, because
+  Antigravity records no token counts locally); the Processes screen tracks
+  `agy` processes and the `~/.gemini` footprint; and the desktop widget renders
+  Antigravity's per-family quota pools from widget snapshot v3, which upgrades
+  earlier snapshots in place.
+- `bun run widget:refresh`: restarts the installed widget's extension process
+  and the widget host so placed widgets render the installed binary.
+  `bun run build:install` runs it automatically after installing.
+- `bun run widget:dev:clean`: clears the AgentGauge Dev widget build
+  completely — the Dev app, its background LaunchAgent, extension processes,
+  `-dev` data files, log directory, sandbox container contents, and its
+  pluginkit/LaunchServices registrations. The production install is untouched;
+  a placed Dev widget is removed by hand (macOS owns placement).
+
 ### Fixed
 
 - Returning users no longer see the onboarding flow on every app launch. The
@@ -11,3 +31,12 @@ All notable changes to AgentGauge are documented in this file.
   the read fails, and shows it only once the stored state confirms a first
   run. Regression coverage pins both the completed-user startup and the
   failed-read case.
+- An app reinstall now reaches the placed desktop widgets: the previous
+  extension process kept serving the old binary at the same bundle path, and
+  pluginkit kept its stale registration, so widgets showed readings from
+  before the update.
+- The Antigravity `/usage` subprocess read is bounded past process exit (a
+  descendant holding stdout could previously stall it indefinitely), parses
+  RFC3339 fractional seconds and numeric reset-time offsets, answers an
+  absent session record as empty rather than failed, and no longer panics on
+  non-ASCII values in third-party summary databases.
