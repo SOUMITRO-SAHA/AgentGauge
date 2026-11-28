@@ -9,7 +9,9 @@
 //! and `reset_time`.
 //!
 //! The read is bounded like every other subprocess this app spawns: the CLI
-//! gets `--print-timeout`, and the runner kills it at its own deadline. A
+//! gets `--print-timeout`, the runner kills it at its own deadline, and the
+//! pipes are drained on their own threads so neither a chatty child nor a
+//! descendant that inherits stdout can outlive those bounds. A
 //! missing CLI, an authentication failure, a timeout, or an unrecognized
 //! shape all degrade to the caller's unavailable state rather than to a
 //! wrong number.
@@ -30,6 +32,10 @@ use super::{ANTIGRAVITY_DISPLAY_NAME, ANTIGRAVITY_EXECUTABLE, ANTIGRAVITY_PATH_O
 const PRINT_TIMEOUT: &str = "30s";
 /// The runner's kill deadline, longer than `PRINT_TIMEOUT`.
 const RUN_TIMEOUT: Duration = Duration::from_secs(40);
+/// How long a finished command's pipes may take to deliver their text. The
+/// child's own writers close at exit, so this only bounds a descendant that
+/// inherited a pipe and still holds it open.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const FIVE_HOUR_MINS: i64 = 300;
 const WEEKLY_MINS: i64 = 7 * 24 * 60;
 
@@ -132,6 +138,12 @@ fn live_snapshot(kind: ProviderKind, report: ParsedUsageReport, now_ms: i64) -> 
 /// Runs `agy -p /usage` and returns its stdout, bounded by the CLI's own
 /// `--print-timeout` and this runner's kill deadline.
 fn run_usage_query() -> Result<String, Error> {
+    run_usage_query_with_deadline(RUN_TIMEOUT)
+}
+
+/// Runs the usage command and returns its stdout, bounded by the given
+/// deadline. For tests, which must not wait out the production timeout.
+fn run_usage_query_with_deadline(run_timeout: Duration) -> Result<String, Error> {
     let candidate = executable::resolve(ANTIGRAVITY_EXECUTABLE, ANTIGRAVITY_PATH_OVERRIDE)
         .ok_or_else(|| {
             Error::provider_missing(executable::not_found_reason(ANTIGRAVITY_PATH_OVERRIDE))
@@ -155,26 +167,13 @@ fn run_usage_query() -> Result<String, Error> {
                 "Could not run the {ANTIGRAVITY_DISPLAY_NAME} usage command ({error})."
             ))
         })?;
+    let stdout = spawn_pipe_reader(child.stdout.take());
+    let stderr = spawn_pipe_reader(child.stderr.take());
 
-    let deadline = Instant::now() + RUN_TIMEOUT;
-    loop {
+    let deadline = Instant::now() + run_timeout;
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout = read_pipe(child.stdout.take());
-                let stderr = read_pipe(child.stderr.take());
-                if !status.success() {
-                    let detail = first_line(&stderr);
-                    let detail = if detail.is_empty() {
-                        format!("exited with {status}")
-                    } else {
-                        format!("exited with {status}: {detail}")
-                    };
-                    return Err(Error::provider_missing(format!(
-                        "The {ANTIGRAVITY_DISPLAY_NAME} usage command {detail}."
-                    )));
-                }
-                return Ok(stdout);
-            }
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -191,7 +190,48 @@ fn run_usage_query() -> Result<String, Error> {
                 )));
             }
         }
+    };
+    let stdout = drain_pipe(stdout).ok_or_else(|| {
+        Error::provider_missing(format!(
+            "The {ANTIGRAVITY_DISPLAY_NAME} usage command finished, but its output did not arrive in time."
+        ))
+    })?;
+    let stderr = drain_pipe(stderr).unwrap_or_default();
+    if !status.success() {
+        let detail = first_line(&stderr);
+        let detail = if detail.is_empty() {
+            format!("exited with {status}")
+        } else {
+            format!("exited with {status}: {detail}")
+        };
+        return Err(Error::provider_missing(format!(
+            "The {ANTIGRAVITY_DISPLAY_NAME} usage command {detail}."
+        )));
     }
+    Ok(stdout)
+}
+
+/// A child pipe being drained on its own thread; the collected text arrives
+/// on the channel when the pipe reaches EOF.
+type PipeDrain = std::sync::mpsc::Receiver<String>;
+
+/// Reads a child pipe on its own thread.
+///
+/// Draining starts at spawn, so a child that writes more than the pipe
+/// buffer can hold never blocks on its own output, and the caller can bound
+/// how long it waits for text a descendant may be withholding.
+fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> PipeDrain {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(read_pipe(pipe));
+    });
+    receiver
+}
+
+/// Waits for a drained pipe, bounded by [`DRAIN_TIMEOUT`]: `None` means the
+/// text never arrived, never that it arrived empty.
+fn drain_pipe(drain: PipeDrain) -> Option<String> {
+    drain.recv_timeout(DRAIN_TIMEOUT).ok()
 }
 
 fn read_pipe<R: Read>(pipe: Option<R>) -> String {
@@ -460,6 +500,81 @@ mod tests {
         let windows = parse_usage_envelope(reply).expect("parses");
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].used_percent, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_never_exits_is_killed_at_its_deadline() {
+        let output = run_query_against_script(
+            "kill-timeout",
+            "#!/bin/sh\nexec sleep 60\n",
+            Duration::from_millis(300),
+        );
+        let error = output.expect_err("an unresponsive command is an error");
+        assert!(error.message.contains("did not finish in time"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_holding_stdout_cannot_stall_the_read_past_its_deadline() {
+        // The script exits immediately while a background sleep inherits the
+        // stdout pipe and keeps it open, so EOF never follows the exit.
+        let output = run_query_against_script(
+            "kill-holder",
+            "#!/bin/sh\n(sleep 5) &\nexit 0\n",
+            Duration::from_millis(300),
+        );
+        let error = output.expect_err("an undelivered output is an error");
+        assert!(error.message.contains("output"));
+    }
+
+    /// Points the executable override at a script fixture and runs the usage
+    /// command with a short deadline.
+    #[cfg(unix)]
+    fn run_query_against_script(
+        name: &str,
+        script: &str,
+        run_timeout: Duration,
+    ) -> Result<String, Error> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env = crate::shared::executable::test_env_lock();
+        struct OverrideGuard {
+            key: &'static str,
+            previous: Option<std::ffi::OsString>,
+        }
+        impl Drop for OverrideGuard {
+            fn drop(&mut self) {
+                if let Some(value) = self.previous.take() {
+                    std::env::set_var(self.key, value);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
+        }
+
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.temp/antigravity-usage-tests")
+            .join(format!("{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create fixture directory");
+        let path = directory.join("agy");
+        std::fs::write(&path, script).expect("write fixture executable");
+        let mut permissions = std::fs::metadata(&path)
+            .expect("read fixture permissions")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).expect("make fixture executable");
+
+        let key = ANTIGRAVITY_PATH_OVERRIDE;
+        let guard = OverrideGuard {
+            key,
+            previous: std::env::var_os(key),
+        };
+        std::env::set_var(key, &path);
+        let output = run_usage_query_with_deadline(run_timeout);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(directory);
+        output
     }
 
     #[test]
