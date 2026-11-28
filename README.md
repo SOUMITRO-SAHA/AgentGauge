@@ -98,7 +98,7 @@ bun run test           # Run unit and component tests
 bun run e2e            # Build and test the real native app
 bun run tauri build    # Build a native package for the current target
 bun run build:mac      # Build the macOS app and WidgetKit extension
-bun run build:install  # Build, replace any installed copy, and launch (macOS)
+bun run build:install  # Build, replace any installed copy, refresh the placed widget, and launch (macOS)
 bun run icons:generate # Regenerate desktop icons from public/logo.svg
 ```
 
@@ -121,7 +121,12 @@ current install untouched. The command runs on macOS only and requires Bun,
 the Rust toolchain, and Xcode (for the WidgetKit extension). The result is
 ad-hoc signed and not notarized, so macOS may ask you to approve the first
 launch. The installed app re-registers its background LaunchAgent itself on
-launch.
+launch, and the command then refreshes the OS-registered widget — restarting
+its extension process and the widget host — because macOS keeps serving placed
+widgets from the previous extension binary until that happens.
+`bun run widget:refresh` runs that refresh on its own, after any manual
+bundle replacement, and verifies the registration matches the installed
+bundle.
 
 The icon generator copies only macOS, Windows, and Linux assets into
 `app/src-tauri/icons/`. Tauri's CLI currently creates mobile files as part of

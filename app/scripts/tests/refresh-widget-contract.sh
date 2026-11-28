@@ -38,6 +38,11 @@ if grep -Fq 'pluginkit -e' "${script}"; then
   exit 1
 fi
 
+if grep -E '^registered_at=' "${script}" | grep -qvF '|| true'; then
+  echo 'the pluginkit timestamp parse must tolerate a missing match under set -e' >&2
+  exit 1
+fi
+
 if grep -Fq 'widgetdev' "${script}"; then
   echo 'the script must never touch the dev widget; its id is read from the installed appex' >&2
   exit 1

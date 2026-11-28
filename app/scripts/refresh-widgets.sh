@@ -61,7 +61,9 @@ registration="$(pluginkit -m -v -i "${widget_id}" 2>/dev/null | grep -F "${appex
 if [ -n "${registration}" ]; then
   registered_version="$(printf '%s' "${registration}" | sed -E 's/.*\(([^)]*)\).*/\1/')"
   registered_path="$(printf '%s' "${registration}" | awk '{print $NF}')"
-  registered_at="$(printf '%s' "${registration}" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} \+0000')"
+  # A failed match must not abort the refresh under set -e.
+  registered_at="$(printf '%s' "${registration}" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} (\+|-)[0-9]{4}' || true)"
+  registered_at="${registered_at:-an unknown time}"
   printf '==> Previous production registration: version %s at %s (registered %s)\n' "${registered_version}" "${registered_path}" "${registered_at}"
 else
   registered_version=""
