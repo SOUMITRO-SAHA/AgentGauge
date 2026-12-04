@@ -1,0 +1,56 @@
+---
+import { screens } from '../data/content';
+---
+
+<section id="product" class="scroll-mt-24 py-16 sm:py-24">
+	<div class="mx-auto w-full max-w-6xl px-4 sm:px-6">
+		<div class="max-w-2xl">
+			<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">The app</p>
+			<h2 class="mt-3 font-display text-3xl font-bold tracking-tight text-balance text-foreground sm:text-4xl">
+				Five screens, each with one job
+			</h2>
+			<p class="mt-3 text-lg leading-relaxed text-muted-foreground">
+				These are the destinations in the shipping macOS app, in its own words. This page does not
+				show a captured window: a screenshot would include someone’s real quota.
+			</p>
+		</div>
+
+		<div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+			{
+				screens.map((screen, index) => (
+					<article
+						data-reveal
+						style={`--reveal-delay:${index * 70}ms`}
+						class="overflow-hidden rounded-lg border border-border/70 bg-surface-raised/80"
+					>
+						<div class="flex items-center gap-2 border-b border-border bg-surface-sunken/80 px-4 py-2.5">
+							<span class="size-2.5 rounded-full bg-border" aria-hidden="true" />
+							<span class="size-2.5 rounded-full bg-border" aria-hidden="true" />
+							<span class="size-2.5 rounded-full bg-border" aria-hidden="true" />
+							<span class="ml-2 font-mono text-xs text-muted-foreground">{screen.name}</span>
+						</div>
+						<div class="px-5 py-5">
+							<h3 class="font-display text-lg font-semibold text-foreground">{screen.name}</h3>
+							<p class="mt-2 text-sm leading-relaxed text-muted-foreground">{screen.body}</p>
+						</div>
+					</article>
+				))
+			}
+			<article
+				data-reveal
+				class="flex flex-col justify-between rounded-lg border border-dashed border-border bg-surface-sunken/40 px-5 py-5"
+			>
+				<div>
+					<h3 class="font-display text-lg font-semibold text-foreground">No sample numbers</h3>
+					<p class="mt-2 text-sm leading-relaxed text-muted-foreground">
+						Live, cached, stale, unavailable, and unsupported each stay themselves. A missing
+						reading is left missing.
+					</p>
+				</div>
+				<a href="#features" class="mt-4 text-sm font-semibold text-foreground hover:text-brand-teal">
+					How readings are labeled
+				</a>
+			</article>
+		</div>
+	</div>
+</section>

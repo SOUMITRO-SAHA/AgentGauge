@@ -1,0 +1,11 @@
+---
+description: AgentGauge marketing site. Product claims, pages, and deploy stay in the website docs.
+globs: website/**
+alwaysApply: false
+---
+
+Work in `website/` stays independent of the Tauri app. Do not import `app/`.
+
+Product claims, pages, GitHub stats, and deployment live in `website/README.md` and `website/docs/`. Follow those files. Do not copy desktop-app rules from `AGENTS.md` into the site.
+
+Show a GitHub number only when it came from the public API or the committed cache. macOS is the only exercised platform. Describe an integration only when the app implements it.

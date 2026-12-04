@@ -1,14 +1,10 @@
 ---
+import { primaryNav } from '../config/navigation';
 import { site } from '../config/site';
 import Icon from './Icon.astro';
 import Logo from './Logo.astro';
 
-const nav = [
-	{ href: '#pillars', label: 'Product' },
-	{ href: '#how-it-works', label: 'How it works' },
-	{ href: '#integrations', label: 'Integrations' },
-	{ href: '#faq', label: 'FAQ' },
-];
+const nav = primaryNav;
 ---
 
 <header class="glass sticky top-0 z-50 rounded-none">
@@ -16,12 +12,12 @@ const nav = [
 		class="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6"
 		aria-label="Main"
 	>
-		<a href="#top" class="flex shrink-0 items-center gap-2 text-foreground">
+		<a href="/" class="flex shrink-0 items-center gap-2 text-foreground">
 			<Logo class="size-7" />
 			<span class="font-display text-lg font-bold tracking-tight">{site.name}</span>
 		</a>
 
-		<ul class="hidden items-center gap-1 lg:flex">
+		<ul class="hidden items-center gap-1 xl:flex">
 			{
 				nav.map((item) => (
 					<li>
@@ -40,11 +36,12 @@ const nav = [
 			<button
 				type="button"
 				data-theme-toggle
-				aria-label="Switch between light and dark mode"
+				aria-label="Color theme: system. Switch theme."
 				class="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
 			>
-				<Icon name="moon-stars" class="size-5 dark:hidden" />
-				<Icon name="sun" class="hidden size-5 dark:block" />
+				<Icon name="desktop" class="theme-icon theme-icon-system size-5" />
+				<Icon name="sun" class="theme-icon theme-icon-light size-5" />
+				<Icon name="moon-stars" class="theme-icon theme-icon-dark size-5" />
 			</button>
 
 			<a
@@ -60,7 +57,7 @@ const nav = [
 				aria-expanded="false"
 				aria-controls="mobile-nav"
 				aria-label="Open navigation menu"
-				class="inline-flex size-9 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted lg:hidden"
+				class="inline-flex size-9 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted xl:hidden"
 			>
 				<svg
 					class="size-5"
@@ -88,7 +85,7 @@ const nav = [
 		</div>
 	</nav>
 
-	<div id="mobile-nav" class="hidden border-t border-border lg:hidden" data-menu-panel>
+	<div id="mobile-nav" class="hidden border-t border-border xl:hidden" data-menu-panel>
 		<ul class="mx-auto flex w-full max-w-6xl flex-col gap-1 px-4 py-3 sm:px-6">
 			{
 				nav.map((item) => (
@@ -116,14 +113,31 @@ const nav = [
 
 <script>
 	const root = document.documentElement;
-	const themeToggle = document.querySelector('[data-theme-toggle]');
+	const themeToggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
 	const menuToggle = document.querySelector<HTMLButtonElement>('[data-menu-toggle]');
 	const menuPanel = document.querySelector<HTMLElement>('[data-menu-panel]');
+	const themeOrder = ['system', 'light', 'dark'] as const;
+
+	const applyTheme = () => {
+		const mode = root.dataset.theme === 'light' || root.dataset.theme === 'dark' ? root.dataset.theme : 'system';
+		const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+		root.classList.toggle('dark', dark);
+		themeToggle?.setAttribute('aria-label', `Color theme: ${mode}. Switch theme.`);
+	};
 
 	themeToggle?.addEventListener('click', () => {
-		const dark = root.classList.toggle('dark');
-		localStorage.setItem('theme', dark ? 'dark' : 'light');
+		const current = root.dataset.theme === 'light' || root.dataset.theme === 'dark' ? root.dataset.theme : 'system';
+		const next = themeOrder[(themeOrder.indexOf(current) + 1) % themeOrder.length];
+		root.dataset.theme = next;
+		localStorage.setItem('theme', next);
+		applyTheme();
 	});
+
+	matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+		if (root.dataset.theme === 'system' || !root.dataset.theme) applyTheme();
+	});
+
+	applyTheme();
 
 	const setMenu = (open: boolean) => {
 		if (!menuToggle || !menuPanel) return;

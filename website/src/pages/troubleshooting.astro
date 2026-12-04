@@ -1,0 +1,46 @@
+---
+import { site } from '../config/site';
+import Page from '../layouts/Page.astro';
+---
+
+<Page title="AgentGauge troubleshooting" description="What to do when macOS blocks AgentGauge, the installer refuses a platform, or the widget is missing.">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Troubleshooting</p>
+	<h1>Troubleshooting</h1>
+
+	<h2>macOS says the developer cannot be verified</h2>
+	<p>
+		Published and locally built copies are ad-hoc signed and not notarized. Control-click
+		<code>AgentGauge.app</code> and choose Open, or allow AgentGauge in System Settings → Privacy &
+		Security. Building from source with <code>bun run build:install</code> produces the same class of
+		signature, on your machine.
+	</p>
+
+	<h2>The installer exits immediately</h2>
+	<p>
+		<code>install.sh</code> accepts macOS Apple Silicon and Intel only. Other operating systems get an
+		explicit refusal. The script also needs <code>curl</code>, <code>plutil</code>, <code>shasum</code>,
+		<code>hdiutil</code>, <code>codesign</code>, and <code>ditto</code>. A SHA-256 or code-seal failure
+		stops the install instead of copying a bad disk image.
+	</p>
+
+	<h2>The widget is not on the desktop</h2>
+	<p>
+		The app does not add the widget. Open the macOS widget gallery and add AgentGauge. That requires
+		macOS 14 or later and a build that embedded the extension. Release disk images include it. A local
+		build needs Xcode 16 or later.
+	</p>
+
+	<h2>A plan shows unavailable</h2>
+	<p>
+		Codex needs a local <code>codex</code> install. Connected plans need OpenCode and a readable stored
+		credential for that provider. Antigravity needs <code>agy</code>. An unavailable row is the
+		reading; it is not a zero.
+	</p>
+
+	<h2>Still stuck</h2>
+	<p>
+		Open a <a href={`${site.repository}/discussions`}>discussion</a> or an
+		<a href={`${site.repository}/issues`}>issue</a> with the macOS version, the install method, and the
+		message the app showed. Leave account identifiers and credentials out.
+	</p>
+</Page>

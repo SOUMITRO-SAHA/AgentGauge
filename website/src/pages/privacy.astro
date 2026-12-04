@@ -1,0 +1,35 @@
+---
+import Page from '../layouts/Page.astro';
+---
+
+<Page title="AgentGauge privacy" description="What AgentGauge stores on your Mac, and what it sends over the network.">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Privacy</p>
+	<h1>Privacy</h1>
+	<p>AgentGauge has no account and no hosted backend for your usage. Readings stay on the Mac that took them.</p>
+	<h2>On this Mac</h2>
+	<ul>
+		<li>Settings, quota snapshots, and local analytics live under <code>~/Library/Application Support/AgentGauge/</code>.</li>
+		<li>The widget reads that snapshot. It does not phone home for quota.</li>
+		<li>Codex is read through the local <code>codex app-server</code>.</li>
+		<li>Antigravity is read through the local <code>agy</code> CLI, including its <code>/usage</code> command.</li>
+		<li>
+			For a connected Z.AI, MiniMax, or Kimi plan, the app uses the credential OpenCode already stored
+			to call that provider’s documented coding-plan endpoint. It does not ask you to paste a key and
+			it does not sign you in.
+		</li>
+		<li>The Processes screen only reads. It cannot stop or delete anything.</li>
+	</ul>
+	<h2>Over the network</h2>
+	<ul>
+		<li>Those coding-plan endpoint calls go to the provider, using OpenCode’s stored credential.</li>
+		<li>Update checks fetch GitHub release metadata and a Tauri-signed update archive. They do not upload sessions.</li>
+		<li>This website loads fonts from Google Fonts. The desktop app does not.</li>
+		<li>An opted-in kickoff sends one short prompt through the harness you chose. That spends quota.</li>
+	</ul>
+	<h2>This website</h2>
+	<p>
+		The marketing site is static. Repository stars, forks, and the latest release are read from the
+		public GitHub API at build time, with a committed fallback if that read fails. The site does not
+		run GitHub OAuth, and the Star button opens GitHub in your browser.
+	</p>
+</Page>

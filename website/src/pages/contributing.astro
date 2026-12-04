@@ -1,0 +1,32 @@
+---
+import { site } from '../config/site';
+import Page from '../layouts/Page.astro';
+---
+
+<Page title="Contributing to AgentGauge" description="How to propose a change to AgentGauge, and the boundaries contributions have to keep.">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Contributing</p>
+	<h1>Contributing</h1>
+	<p>
+		The working agreement is <a href={`${site.repository}/blob/main/CONTRIBUTING.md`}>CONTRIBUTING.md</a>.
+		To run the app without changing it, use <a href="/docs">the docs</a> instead.
+	</p>
+	<h2>Before writing code</h2>
+	<ul>
+		<li>Open or find an issue, and comment that you are claiming it.</li>
+		<li>If a claim is more than a week old and has no pull request, ask before taking it over.</li>
+		<li>Branch names look like <code>feat/142-widget-refresh-race</code>.</li>
+		<li>Every pull request links an issue.</li>
+	</ul>
+	<h2>Boundaries</h2>
+	<ul>
+		<li>Read harnesses through their documented local interfaces.</li>
+		<li>Do not ask the user to paste provider credentials, and do not log them.</li>
+		<li>Leave missing data missing. A gap is not a zero.</li>
+		<li>Kickoff stays opt-in. Tests and timers do not send prompts.</li>
+		<li>macOS is the only exercised platform. Do not claim the others.</li>
+	</ul>
+	<p>
+		The license is a custom Apache-2.0-based text with a non-commercial redistribution restriction.
+		It is not SPDX <code>Apache-2.0</code>. Read <a href="/license">the license summary</a> before you contribute.
+	</p>
+</Page>

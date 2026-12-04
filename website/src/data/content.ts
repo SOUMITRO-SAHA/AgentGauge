@@ -6,7 +6,7 @@ export interface Feature {
 	body: string;
 }
 
-export type CapabilityState = 'supported' | 'partial' | 'planned';
+export type CapabilityState = 'supported' | 'partial' | 'planned' | 'absent';
 
 export interface Capability {
 	label: string;
@@ -71,20 +71,38 @@ export const harnesses: HarnessRow[] = [
 	},
 	{
 		name: 'OpenCode',
-		role: 'Second integration',
+		role: 'Connected coding plans',
 		state: 'partial',
 		stateLabel: 'Partial',
-		source: 'OpenCode CLI and connected coding-plan endpoints',
+		source: 'OpenCode CLI plus Z.AI, MiniMax, and Kimi coding-plan endpoints',
 		capabilities: ['supported', 'supported', 'partial', 'partial', 'supported', 'supported', 'supported', 'supported'],
 		capabilityLabels: [
 			'Locates the local install',
-			'Initialises and queries it',
-			'Reads connected plans, not an OpenCode-owned entitlement',
-			'Watches the reported reset change; does not confirm the rollover',
-			'Lists the models the harness exposes',
+			'Reads connected plans through OpenCode',
+			'Z.AI, MiniMax, and Kimi windows when those plans are connected',
+			'Watches the reported reset; does not confirm the rollover',
+			'Lists models the harness exposes',
 			'Applies your choice to the kickoff session',
-			'Sends one opted-in Hi',
-			'Reads your local session database',
+			'Sends one opted-in Hi on supported plans',
+			'Reads the local OpenCode session database',
+		],
+	},
+	{
+		name: 'Antigravity',
+		role: 'CLI quota and sessions',
+		state: 'supported',
+		stateLabel: 'Shipped',
+		source: 'agy /usage and the local session record',
+		capabilities: ['supported', 'supported', 'supported', 'partial', 'absent', 'absent', 'absent', 'partial'],
+		capabilityLabels: [
+			'Locates the agy install',
+			'Runs the documented /usage command, which spends no quota',
+			'Per-family quota pools with the resets the CLI reports',
+			'Reset times are shown; kickoff is not offered',
+			'Not a kickoff target',
+			'Not a kickoff target',
+			'Kickoff is not offered',
+			'Sessions per day; the local record has no token counts',
 		],
 	},
 	{
@@ -163,7 +181,7 @@ export const steps = [
 	{
 		icon: 'plug' as IconName,
 		title: 'Point it at the harnesses you already run',
-		body: 'AgentGauge finds Codex and OpenCode on your machine and asks them, through their own supported local interfaces, what they can tell it. It never asks you for an API key and never signs in for you.',
+		body: 'AgentGauge finds Codex, OpenCode, and Antigravity on your machine and reads them through their own local interfaces. Connected Z.AI, MiniMax, and Kimi plans use the credential OpenCode already stored. You are not asked to paste a key or sign in here.',
 	},
 	{
 		icon: 'gauge' as IconName,
@@ -196,17 +214,17 @@ export const features: Feature[] = [
 	{
 		icon: 'terminal-window',
 		title: 'A desktop widget you place yourself',
-		body: 'A native WidgetKit extension puts the selected provider’s quotas on your desktop. You add it from the system gallery — macOS decides where it goes, and the app never claims otherwise.',
+		body: 'A native WidgetKit extension shows the selected provider’s 5-hour and weekly quotas. Antigravity renders each family’s pool, with a picker inside the widget. You add it from the macOS widget gallery.',
 	},
 	{
 		icon: 'hard-drives',
 		title: 'See what your toolchain is doing',
-		body: 'A read-only Processes screen lists what Codex and OpenCode are running, what ports they are listening on, and how much disk their local data takes. It has no stop, delete, or kill control at all.',
+		body: 'A read-only Processes screen lists Codex, OpenCode, and Antigravity processes, the ports they are listening on, and how much disk their local data takes. It has no stop, delete, or kill control.',
 	},
 	{
 		icon: 'shield-check',
 		title: 'Credentials stay in your harness',
-		body: 'AgentGauge never asks for an API key, password, or token, and never copies your harness credential files. Everything it knows, it learned from a local interface.',
+		body: 'You do not paste keys into AgentGauge, and it does not sign you in. Codex and Antigravity are read locally. Connected coding plans use the credential OpenCode already stored, only to call that plan’s documented usage endpoint.',
 	},
 ];
 
@@ -214,7 +232,7 @@ export const principles = [
 	{
 		icon: 'terminal-window' as IconName,
 		title: 'Harness first',
-		body: 'We talk to the coding tool you already installed and authenticated — never straight to a model provider’s API.',
+		body: 'Codex and Antigravity are read through the tools you already installed. Connected Z.AI, MiniMax, and Kimi plans are read from those providers’ documented coding-plan endpoints, using the credential OpenCode already stored.',
 	},
 	{
 		icon: 'info' as IconName,
@@ -274,11 +292,11 @@ export const readings: ReadingState[] = [
 export const faqs: Faq[] = [
 	{
 		question: 'Do I have to give AgentGauge my API keys?',
-		answer: 'No, and you never will. It reads through the harnesses you have already signed in to, and it never opens, copies, or stores your credential files. If a harness is not signed in, the app tells you to sign in there.',
+		answer: 'You do not paste keys into AgentGauge, and it does not sign you in. Codex is read through the local app-server. For a connected Z.AI, MiniMax, or Kimi plan, the app uses the credential OpenCode already stored to call that plan’s documented usage endpoint. If that credential cannot be read, the plan is shown as unavailable.',
 	},
 	{
 		question: 'Does it only work with OpenAI and Z.AI?',
-		answer: 'Today it reads Codex, and the coding plans OpenCode has connected. Pi is next, then Claude Code, Kilo Code, and Kimi Code, each evaluated on its own. A harness appears here only once we have actually read it.',
+		answer: 'It reads Codex, the Z.AI, MiniMax, and Kimi coding plans OpenCode has connected, and Antigravity through agy. Pi is next, then Claude Code, Kilo Code, and Kimi Code, each on its own. Kimi the coding plan and Kimi Code the harness are different things. A harness appears here only once it has actually been read.',
 	},
 	{
 		question: 'Will this restart my usage window?',
@@ -298,6 +316,30 @@ export const faqs: Faq[] = [
 	},
 	{
 		question: 'How can I install AgentGauge?',
-		answer: 'macOS is the only supported platform today. When a release is available, this page lists the direct DMG, Homebrew Cask, and macOS installer script. Initial releases are ad-hoc signed and not notarized, so macOS may require you to approve the first launch.',
+		answer: 'On macOS, use the universal DMG, the installer script, Homebrew, or a local build. The downloads page lists each one. Builds are ad-hoc signed and not notarized, so macOS may ask you to approve the first launch. Windows and Linux builds are not available.',
 	},
 ];
+
+/** Screen names and descriptions taken from the desktop app's navigation. */
+export const screens = [
+	{
+		name: 'Home',
+		body: 'Whether your window is usable right now.',
+	},
+	{
+		name: 'Automation',
+		body: 'Send Hi after a reported reset, only if you opt in.',
+	},
+	{
+		name: 'Stats',
+		body: 'Every window the source reports, with provenance on the numbers.',
+	},
+	{
+		name: 'Processes',
+		body: 'What Codex, OpenCode, and Antigravity are using on this Mac. Read-only.',
+	},
+	{
+		name: 'Settings',
+		body: 'The system widget and this build.',
+	},
+] as const;

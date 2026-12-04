@@ -1,6 +1,7 @@
 # AgentGauge website
 
-The AgentGauge marketing site: a single landing page, built with
+The AgentGauge marketing site: a landing page plus docs, downloads, and
+agent-readable install files, built with
 [Astro](https://astro.build) and Tailwind CSS, deployed to Cloudflare.
 
 This directory is independent of the Tauri app in `app/`. It never imports app
@@ -42,13 +43,9 @@ bun run deploy
 ```
 
 That publishes to the Worker named `agentgauge-website` on your Cloudflare
-account. The custom domain is attached once, in the dashboard:
-
-1. **Workers & Pages** → **agentgauge-website** → **Settings** → **Domains & Routes**
-2. **Add** → **Custom domain** → `agentgauge.soumitrasaha.com`
-
-The subdomain must already have DNS for `soumitrasaha.com` pointed at
-Cloudflare. Until the custom domain is added, the Worker answers on
+account. `wrangler.jsonc` registers `agentgauge.soumitrasaha.com` as a custom
+domain, so a deploy creates the DNS record when the token can edit the
+`soumitrasaha.com` zone. Until that record exists, the Worker answers on
 `*.workers.dev`.
 
 ## macOS downloads
@@ -113,6 +110,13 @@ still in early access:
   reset the provider reports and spends quota; it does not verify a rollover.
 - **A harness appears in the capability matrix only once it has actually been
   read.** Planned integrations are labelled `Planned`, never implied as shipped.
+  Antigravity is shipped for quota and local sessions, and kickoff is not offered
+  for it. Z.AI, MiniMax, and Kimi appear as OpenCode-connected plans.
+- **GitHub stars, forks, and the latest release** come from the public API at
+  build time, with `src/data/github-cache.ts` as the fallback. Zero is a real
+  count. The site does not star the repository for the visitor.
+
+Design, architecture, and deploy notes: [`docs/`](docs/).
 
 Keep those three rules intact when editing the copy. `docs/PRD.md` is the source
 for product scope, and the app's own `README.md` is the source for what is

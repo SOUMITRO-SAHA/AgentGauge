@@ -1,0 +1,45 @@
+---
+import { site } from '../config/site';
+import Page from '../layouts/Page.astro';
+---
+
+<Page
+	title="AgentGauge documentation"
+	description="How to install AgentGauge on macOS, what it reads, and where the source of truth lives."
+>
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Documentation</p>
+	<h1>Documentation</h1>
+	<p>
+		The repository is the source of truth. These pages describe the shipping app. The full install
+		playbook for people and coding agents is
+		<a href={`${site.repository}/blob/main/docs/getting-started.md`}>docs/getting-started.md</a>.
+	</p>
+
+	<h2>Install</h2>
+	<ul>
+		<li><a href="/downloads">Downloads</a> — DMG, installer script, Homebrew, and a local build.</li>
+		<li><a href="/install">Install with an agent</a> — the prompt, the terminal command, and Open in Cursor.</li>
+		<li><a href="/install.md">install.md</a> — the same procedure as plain Markdown.</li>
+		<li><a href="/troubleshooting">Troubleshooting</a> — Gatekeeper, the widget, and a macOS-only installer.</li>
+	</ul>
+
+	<h2>What it reads</h2>
+	<ul>
+		<li><a href="/integrations">Integrations</a> — Codex, OpenCode-connected plans, Antigravity, and what is still planned.</li>
+		<li>Codex usage comes from the local <code>codex app-server</code>.</li>
+		<li>Z.AI, MiniMax, and Kimi windows come from those plans when OpenCode has them connected.</li>
+		<li>Antigravity windows come from <code>agy -p /usage</code>. Kickoff is not offered for Antigravity.</li>
+		<li>A prompt spends the current window. It does not open a new one.</li>
+	</ul>
+
+	<h2>Project</h2>
+	<ul>
+		<li><a href="/changelog">Changelog</a></li>
+		<li><a href="/roadmap">Roadmap</a></li>
+		<li><a href="/privacy">Privacy</a></li>
+		<li><a href="/contributing">Contributing</a></li>
+		<li><a href="/license">License</a></li>
+		<li><a href={site.repository}>GitHub repository</a></li>
+		<li><a href="/llms.txt">llms.txt</a> and <a href="/llms-full.txt">llms-full.txt</a> for coding agents.</li>
+	</ul>
+</Page>

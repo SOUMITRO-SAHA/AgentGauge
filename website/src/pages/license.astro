@@ -1,0 +1,23 @@
+---
+import { site } from '../config/site';
+import Page from '../layouts/Page.astro';
+---
+
+<Page title="AgentGauge license" description="AgentGauge uses a custom license based on Apache 2.0, with a non-commercial redistribution restriction.">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">License</p>
+	<h1>License</h1>
+	<p>
+		AgentGauge is published under a custom license based on the Apache License 2.0, plus an additional
+		restriction on commercial redistribution. It is not the unmodified Apache License 2.0, and it must
+		not be identified as SPDX <code>Apache-2.0</code>.
+	</p>
+	<p>
+		You may use a copy you have lawfully obtained, including internally. You may redistribute it
+		without charge when that redistribution is not for commercial advantage. Selling, renting,
+		leasing, paid sublicensing, or bundling the work with a paid product is outside the license.
+	</p>
+	<p>
+		The full text is <a href={`${site.repository}/blob/main/LICENSE`}>LICENSE</a> in the repository.
+		Questions about permission beyond that text go to <a href="mailto:contact@soumitrasaha.com">contact@soumitrasaha.com</a>.
+	</p>
+</Page>

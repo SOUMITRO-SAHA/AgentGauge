@@ -1,0 +1,33 @@
+---
+import { formatUtcDate, loadGithubSnapshot } from '../data/github';
+import { site } from '../config/site';
+
+const github = await loadGithubSnapshot();
+const release = github.release;
+---
+
+<div class="border-b border-border bg-surface-sunken/70">
+	<div
+		class="mx-auto flex w-full max-w-6xl flex-col gap-1 px-4 py-3 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:gap-6"
+	>
+		{
+			release ? (
+				<a href={release.htmlUrl} class="text-sm font-medium leading-snug text-foreground transition-colors hover:text-brand-teal">
+					{release.name} is the latest stable release
+					<span class="whitespace-nowrap text-muted-foreground"> · {formatUtcDate(release.publishedAt)}</span>
+				</a>
+			) : (
+				<a
+					href={`${site.repository}/releases`}
+					class="text-sm font-medium text-foreground transition-colors hover:text-brand-teal"
+				>
+					GitHub releases
+				</a>
+			)
+		}
+		<p class="text-xs leading-relaxed text-muted-foreground lg:shrink-0 lg:text-right">
+			macOS only · ad-hoc signed, not notarized · GitHub as of {formatUtcDate(github.fetchedAt)}
+			{github.source === 'cache' ? ' (cached)' : ''}
+		</p>
+	</div>
+</div>

@@ -7,12 +7,14 @@ const stateStyles: Record<CapabilityState, string> = {
 	supported: 'bg-ok/10 text-ok',
 	partial: 'bg-warn/10 text-warn',
 	planned: 'bg-muted text-muted-foreground',
+	absent: 'bg-muted text-muted-foreground',
 };
 
 const stateLabels: Record<CapabilityState, string> = {
 	supported: 'Yes',
 	partial: 'Partial',
 	planned: 'Planned',
+	absent: 'Not offered',
 };
 
 const platformStyles: Record<string, string> = {
