@@ -4,7 +4,7 @@ Thank you for your interest in improving AgentGauge. Contributions should make t
 
 ## Before you start
 
-1. Read the [README](README.md) for current capabilities and setup.
+1. Read the [README](README.md) for current capabilities. To run the app without contributing, use [Getting started](docs/getting-started.md) instead of this file.
 2. Read the [PRD](docs/PRD.md) before proposing product or integration work. Its harness integration order and capability boundaries are intentional.
 3. Find or create a valid issue before starting work. Every pull request must be linked to a valid issue.
 4. Claim the issue by commenting on it before you begin work (for example, `Claiming this issue.`).

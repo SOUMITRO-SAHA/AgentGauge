@@ -80,6 +80,15 @@ This is an early-stage Tauri 2 desktop app and native-widget project named **Age
 
 The app reads Codex through `codex app-server`, connected Z.AI, MiniMax, and Kimi coding-plan usage through OpenCode, and the Antigravity CLI (`agy`) through its own documented `/usage` command plus its local session record. Rollover detection and opt-in kickoff are Codex-only. The native widget is a macOS WidgetKit extension that switches among providers with readable 5-hour or weekly quotas — Antigravity renders per-family quota pools instead of a single account-wide pair — and macOS owns its placement. The app's executable is `agentgauge`; polling runs inside that desktop process and is not a separately installed service. Do not describe other harnesses as integrated unless the code actually implements them, and do not claim Windows or Linux verification — only macOS has been exercised.
 
+## End-user setup (macOS, not contribution)
+
+When the user asks to **install or run** AgentGauge on their machine — not to
+change this repository — follow [`docs/getting-started.md`](docs/getting-started.md).
+The agent playbook there lists prerequisites, `bun run build:install`, GitHub
+release install, and the expected ad-hoc-signing Gatekeeper prompt (no Apple
+Developer Program membership yet). Do not use the task registry below for
+one-off user setup unless the user is also requesting a tracked code change.
+
 ## A 5-hour window cannot be restarted by a prompt
 
 `resetsAt` is computed by the Codex provider and is only ever read, never derived, anywhere in the upstream codebase. Sending a prompt **consumes** the current window rather than opening a fresh one. The app detects a rollover by comparing `resetsAt` across polls; it never manufactures one. Do not add or describe a "roll the window" action that implies otherwise.

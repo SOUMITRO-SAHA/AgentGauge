@@ -17,6 +17,51 @@ the previous product directory on first use.
 
 AgentGauge uses local harness interfaces such as app-server, CLI, ACP, SDK, or RPC for status and connected-plan discovery. For OpenCode-connected coding plans, it also calls documented provider coding-plan endpoints using credentials retrieved from OpenCode's local store. It does not perform sign-in or manage provider credentials.
 
+## Install and use on your Mac
+
+**macOS is the only platform exercised in this repository today.** After you
+clone or download this project, you can run AgentGauge in two ways:
+
+1. **GitHub release** — download the latest
+   [release DMG](https://github.com/SOUMITRO-SAHA/AgentGauge/releases/latest)
+   or run
+   `curl -fsSL https://agentgauge.soumitrasaha.com/install.sh | sh`.
+2. **Build from source** — one command builds, installs to
+   `~/Applications/AgentGauge.app`, and launches:
+
+   ```sh
+   cd app
+   bun install
+   bun run build:install
+   ```
+
+Full steps, prerequisites (Bun, Rust, Xcode for the widget), and widget setup:
+[`docs/getting-started.md`](docs/getting-started.md).
+
+### macOS first-launch warning (releases and local builds)
+
+Published and locally built macOS packages are **ad-hoc signed** and **not
+notarized** because we do not yet have a paid **Apple Developer Program**
+membership (Developer ID signing is planned later). macOS will ask for
+permission or show an “unidentified developer” warning the first time you open
+the app. That is expected: Apple is not vouching for the publisher, not
+reporting that the project is malicious. You can **Open** / **Open Anyway** /
+approve in **System Settings → Privacy & Security** and use the app normally.
+
+If you would rather not trust a downloaded binary, build from this open-source
+tree with `bun run build:install` and approve the same one-time prompt for the
+app you built yourself.
+
+### Hand this repo to your coding agent
+
+You can give your agent this GitHub repository (or paste the link below) and
+ask it to set up AgentGauge on your Mac. Point it at
+[`docs/getting-started.md`](docs/getting-started.md); the **Agent setup
+playbook** section lists exact commands, prerequisites, and Gatekeeper
+wording so an agent can clone, build, and install without guessing.
+
+`https://github.com/SOUMITRO-SAHA/AgentGauge`
+
 > [!IMPORTANT]
 > **Current implementation:** Codex usage is read through `codex app-server`; the app discovers OpenCode-connected coding plans and models through OpenCode's local CLI, then reads supported plan data from provider coding-plan endpoints. OpenCode supplies stored credentials and its local session database supplies the local Stats history for supported plans without provider token history. The Antigravity CLI (`agy`) is detected with `--version`; its quota windows are read through its own documented `agy -p /usage` command (an internal CLI command that consumes no quota) and its local session record supplies Stats session statistics. Opt-in kickoff is available per connection for Codex and supported connected plans. Model choices are limited to harness-exposed models present in the bundled price list; that list only orders choices and does not verify subscription access or predict quota impact. The schedule follows reported reset times without verifying rollover. Pi, Claude Code, Kilo Code, and multi-account support are not implemented. macOS is the only platform exercised so far.
 
@@ -55,21 +100,27 @@ See the [Product Requirements Document](docs/PRD.md) for the full scope, capabil
 
 The widget requires **macOS 14+ and Xcode 16+**. Build the macOS app and embed the extension with `bun run build:mac` from `app/`. See [`app/src-tauri/widget/README.md`](app/src-tauri/widget/README.md) before changing the extension or its build process.
 
-## macOS distribution status
+## macOS distribution
 
-There is no public release to install yet. The planned macOS channels are a
-universal DMG, a Homebrew Cask, and a platform-checking installer at
-`curl -fsSL https://agentgauge.soumitrasaha.com/install.sh | sh`. Release
-artifacts and the separately Tauri-signed in-app updater feed are published as
-GitHub release assets on this public repository — there is no R2 bucket, CDN,
-or download proxy; publishing is a manual release workflow, not an automatic
-tag action. Direct installs use the signed in-app updater; Brew-managed copies
-ask before running a Homebrew upgrade and offer restart only after success. These routes
-will be advertised only after the tap and updater key are configured and verified.
-The initial distribution uses ad-hoc code signing and is not notarized, so
-macOS may require users to approve the first launch. See
-[`docs/updates/macos.md`](docs/updates/macos.md) for setup, costs, and remaining
-release gates.
+**Releases:** [GitHub Releases](https://github.com/SOUMITRO-SAHA/AgentGauge/releases)
+ship a universal DMG, optional architecture-specific DMGs, a Tauri-signed
+in-app updater archive, and manifests. Install via the DMG, the installer script
+(`curl -fsSL https://agentgauge.soumitrasaha.com/install.sh | sh`), or the
+public Homebrew tap when enabled on the site. Artifacts are served only from
+this repository's release pages — no separate download CDN.
+
+**Signing:** builds use ad-hoc Apple code signing, not Developer ID
+notarization, until we enroll in the Apple Developer Program. Expect a
+first-launch Gatekeeper prompt; see
+[Install and use on your Mac](#install-and-use-on-your-mac) and
+[`docs/getting-started.md`](docs/getting-started.md). In-app updates verify a
+separate Tauri signature; that does not remove Apple's gate.
+
+**Local builds:** `cd app && bun run build:install` produces the same style of
+install under `~/Applications` without downloading a release.
+
+Release mechanics, Homebrew, and costs:
+[`docs/updates/macos.md`](docs/updates/macos.md).
 
 Pi, Claude Code, Kilo Code, multi-account support, and analytics beyond those described above are **planned or under investigation**, not shipped integrations or features. Background scheduling on Windows and Linux is unimplemented.
 
@@ -105,29 +156,20 @@ bun run icons:generate # Regenerate desktop icons from public/logo.svg
 
 ### Build and install locally (macOS)
 
-To try AgentGauge from source, one command builds the app with the embedded
-WidgetKit extension, removes every previous AgentGauge install (app bundles,
-a Homebrew Cask install, and user LaunchAgents — your data in
-`~/Library/Application Support/AgentGauge/` is preserved), installs the fresh
-bundle to `~/Applications/AgentGauge.app`, verifies its code seal, and
-launches it:
+End-user steps and agent playbooks live in
+[`docs/getting-started.md`](docs/getting-started.md). Summary:
 
 ```sh
 cd app
+bun install
 bun run build:install
 ```
 
-The build completes before anything is removed, so a failed build leaves your
-current install untouched. The command runs on macOS only and requires Bun,
-the Rust toolchain, and Xcode (for the WidgetKit extension). The result is
-ad-hoc signed and not notarized, so macOS may ask you to approve the first
-launch. The installed app re-registers its background LaunchAgent itself on
-launch, and the command then refreshes the OS-registered widget — restarting
-its extension process and the widget host — because macOS keeps serving placed
-widgets from the previous extension binary until that happens.
-`bun run widget:refresh` runs that refresh on its own, after any manual
-bundle replacement, and verifies the registration matches the installed
-bundle.
+That builds the WidgetKit extension, removes prior AgentGauge app installs
+(data under `~/Library/Application Support/AgentGauge/` is kept), installs to
+`~/Applications/AgentGauge.app`, verifies the code seal, launches, and refreshes
+placed widgets. A failed build never removes an existing install.
+`bun run widget:refresh` repeats the widget refresh after manual bundle swaps.
 
 The icon generator copies only macOS, Windows, and Linux assets into
 `app/src-tauri/icons/`. Tauri's CLI currently creates mobile files as part of
