@@ -229,7 +229,7 @@ cd website
 bun install
 bun run dev      # Local dev server on :4321
 bun run build    # Production build into dist/
-bun run deploy   # Build and deploy to Cloudflare
+bun run deploy   # Build and deploy to Cloudflare with local Wrangler
 ```
 
 The site publishes at `agentgauge.soumitrasaha.com`. Its copy follows the same honesty rules as this README: macOS is the only shipped platform, and a harness is listed as supported only once it has actually been read.

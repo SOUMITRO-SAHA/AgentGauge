@@ -24,8 +24,8 @@ Work in order. Stop and ask before any step that needs approval: installing soft
 6. Verify the installation: the app is at the chosen Applications path, the code seal checks, and the version matches the release or the build just produced.
 7. Launch AgentGauge. Release and local builds are ad-hoc signed and not notarized. If Gatekeeper blocks the first open, tell the user to Control-click the app and choose Open, or allow it in System Settings → Privacy & Security.
 8. Guide the user through the supported integrations: Codex through the local codex app-server; OpenCode-connected Z.AI, MiniMax, and Kimi coding plans; Antigravity through its documented agy /usage command. Pi, Claude Code, Kilo Code, and Kimi Code are not shipped. Kickoff is opt-in for Codex and supported connected plans, and it spends quota. A prompt cannot restart a usage window. The widget is added from the macOS widget gallery; the app does not place it.
-9. After the user explicitly approves, an authenticated GitHub CLI may run: gh api --method PUT user/starred/SOUMITRO-SAHA/AgentGauge
-Starring is optional. Never run that command without the approval, and never treat a missing star as a failed install.
+9. If the GitHub CLI is installed, ask once whether to star SOUMITRO-SAHA/AgentGauge. After an explicit yes, run: gh api --method PUT user/starred/SOUMITRO-SAHA/AgentGauge
+Never run that command without the approval. Do not star silently. Skipping the star does not fail the install.
 
 Report the commands you ran, what you verified, and anything you could not do.`;
 

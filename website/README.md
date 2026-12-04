@@ -50,12 +50,12 @@ domain, so a deploy creates the DNS record when the token can edit the
 
 ## macOS downloads
 
-The public site hosts `public/install.sh` at `/install.sh`. After the first
-published release and a successful Homebrew tap publication, set the GitHub Actions
-repository variable `AGENTGAUGE_DOWNLOADS_ENABLED` to `true` to show the direct
-DMG, Homebrew, and `curl` install options. It defaults to false so the site does
-not advertise downloads before artifacts exist. After changing the variable,
-manually run the Deploy Website workflow to rebuild the static site.
+The public site hosts `public/install.sh` at `/install.sh`. Download buttons
+appear when the production build can see `AgentGauge-universal.dmg` on the
+latest stable GitHub release. Set `PUBLIC_AGENTGAUGE_DOWNLOADS_ENABLED=true`
+only for a local build that should show those buttons without that release
+snapshot. Rebuild and deploy from this directory with Wrangler after changing
+what the site should show.
 
 The release workflow is manually dispatched from `main` with a version tag that
 must point to that exact commit; pushing a tag alone does not publish artifacts
@@ -86,15 +86,17 @@ a `HOMEBREW_TAP_TOKEN` with Contents write access to publish the generated Cask.
 Run `bun run test` and `bun run test:installer` to validate the download gate
 and installer platform guard.
 
-### Continuous deployment
+### Deploy from this machine
 
-`.github/workflows/deploy-website.yml` builds and deploys on every push to
-`main`. It needs two repository secrets:
+GitHub Actions does not publish this site. From `website/`, with Wrangler
+logged in:
 
-| Secret              | Purpose                          |
-| ------------------- | -------------------------------- |
-| `CLOUDFLARE_API_TOKEN` | Workers deploy token           |
-| `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account id    |
+```sh
+bun run deploy
+```
+
+That builds `dist/` and runs `wrangler deploy` for the `agentgauge-website`
+Worker.
 
 ## Content and claims
 
@@ -114,7 +116,8 @@ still in early access:
   for it. Z.AI, MiniMax, and Kimi appear as OpenCode-connected plans.
 - **GitHub stars, forks, and the latest release** come from the public API at
   build time, with `src/data/github-cache.ts` as the fallback. Zero is a real
-  count. The site does not star the repository for the visitor.
+  count. Agents may star the repository with the GitHub CLI only after the
+  person explicitly agrees. The site itself never stars it.
 
 Design, architecture, and deploy notes: [`docs/`](docs/).
 

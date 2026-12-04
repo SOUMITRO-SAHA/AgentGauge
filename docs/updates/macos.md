@@ -68,8 +68,9 @@ must be able to find them.
   installs to the user's `~/Applications` directory without `sudo`. It explains
   how to approve the first launch if Gatekeeper blocks it.
 
-The website hides these routes unless the `AGENTGAUGE_DOWNLOADS_ENABLED` Actions
-variable is enabled.
+The website shows those download links when its production build can see the
+universal DMG on the latest stable GitHub release. There is no GitHub Actions
+website deploy; publish the site with local Wrangler.
 The installer currently accepts Apple Silicon (`arm64`) and Intel (`x86_64`)
 Macs only; it exits with an explicit message on Windows, Linux, and unsupported
 architectures. Do not advertise those platforms until their package and
@@ -304,11 +305,10 @@ change the in-app updater feed. Before the first release can be published:
    `HOMEBREW_TAP_TOKEN` with Contents write access to that repository. The
    release workflow commits the generated version-pinned Cask and DMG checksum
    there. Do not put a placeholder Cask in this app repository.
-4. Set the website Actions variable `AGENTGAUGE_DOWNLOADS_ENABLED=true` only
-   after the first release's DMG, installer manifest, GitHub release download,
-   and tap install have been verified. Then manually run the Deploy Website
-   workflow so the new variable is included in the static build. Until then,
-   the website continues to show the repository CTA.
+4. After the release DMG, installer manifest, and tap install are verified,
+   rebuild and deploy the website from `website/` with local Wrangler
+   (`bun run deploy`). The download buttons follow the latest stable release
+   snapshot. There is no Deploy Website GitHub Action.
 5. Bump `app/src-tauri/tauri.conf.json`, `app/package.json`, and
    `app/src-tauri/Cargo.toml` together before creating the release tag. The
    updater workflow intentionally rejects a v0.1.0 release because this feature
