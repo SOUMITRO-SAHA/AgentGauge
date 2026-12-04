@@ -6,6 +6,10 @@ All notable changes to AgentGauge are documented in this file.
 
 ### Added
 
+- **Getting started docs:** [`docs/getting-started.md`](docs/getting-started.md)
+  covers GitHub release install, local `build:install`, macOS Gatekeeper
+  expectations for ad-hoc-signed builds, and a coding-agent setup playbook.
+  The README links install paths and agent handoff instructions.
 - **Antigravity CLI integration:** `agy` is detected like the other harnesses
   (`--version`, with `AGENTGAUGE_ANTIGRAVITY_PATH` override); its quota windows
   are read from its own documented `/usage` command (an internal command that
