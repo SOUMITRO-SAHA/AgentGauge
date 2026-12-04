@@ -1,0 +1,87 @@
+---
+import { site } from '../config/site';
+import { cursorInstallLink, installCommand, installPrompt } from '../data/install-prompt';
+import Icon from './Icon.astro';
+---
+
+<section id="install" class="scroll-mt-24 py-16 sm:py-24">
+	<div class="mx-auto w-full max-w-6xl px-4 sm:px-6">
+		<div class="max-w-2xl">
+			<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Install with an agent</p>
+			<h2 class="mt-3 font-display text-3xl font-bold tracking-tight text-balance text-foreground sm:text-4xl">
+				Hand the repository to the agent you already use
+			</h2>
+			<p class="mt-3 text-lg leading-relaxed text-muted-foreground">
+				The prompt tells your agent to read the official repo, check the machine, verify the latest
+				stable release, and install only after you agree. Starring GitHub is a separate question it
+				must ask you.
+			</p>
+		</div>
+
+		<div class="mt-8 grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
+			<div class="rounded-lg border border-border/70 bg-surface-raised/80">
+				<div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+					<p class="font-mono text-xs text-muted-foreground">Installation prompt</p>
+					<button
+						type="button"
+						data-copy-target="install-prompt"
+						class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-semibold text-foreground hover:bg-muted"
+					>
+						<Icon name="copy" class="size-3.5" />
+						<span data-copy-label>Copy installation prompt</span>
+					</button>
+				</div>
+				<pre
+					id="install-prompt"
+					class="max-h-80 overflow-auto px-4 py-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{installPrompt}</pre>
+			</div>
+
+			<div class="flex flex-col gap-4">
+				<div class="rounded-lg border border-border/70 bg-surface-raised/80 p-4">
+					<p class="text-sm font-semibold text-foreground">Terminal command</p>
+					<code class="mt-3 block font-mono text-xs leading-relaxed break-all text-muted-foreground">
+						{installCommand}
+					</code>
+					<button
+						type="button"
+						data-copy={installCommand}
+						class="mt-3 inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-semibold text-foreground hover:bg-muted"
+					>
+						<Icon name="copy" class="size-3.5" />
+						<span data-copy-label>Copy terminal command</span>
+					</button>
+				</div>
+
+				<div class="grid gap-2">
+					<a
+						href="/docs"
+						class="inline-flex h-10 items-center justify-center rounded-md border border-border bg-surface-raised text-sm font-semibold text-foreground hover:bg-muted"
+					>
+						View documentation
+					</a>
+					<a
+						href={site.repository}
+						class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised text-sm font-semibold text-foreground hover:bg-muted"
+					>
+						<Icon name="github-logo" class="size-4" />
+						Open GitHub repository
+					</a>
+					{
+						cursorInstallLink ? (
+							<a
+								href={cursorInstallLink}
+								class="inline-flex h-10 items-center justify-center rounded-md bg-brand-ink text-sm font-semibold text-background hover:opacity-90 dark:bg-foreground dark:text-background"
+							>
+								Open in Cursor
+							</a>
+						) : null
+					}
+				</div>
+				<p class="text-xs leading-relaxed text-muted-foreground">
+					Open in Cursor uses Cursor’s documented prompt link. Cursor fills the chat and waits for
+					you to review it. The link does not run anything by itself.
+				</p>
+			</div>
+		</div>
+	</div>
+</section>

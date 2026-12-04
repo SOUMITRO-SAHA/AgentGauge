@@ -1,6 +1,15 @@
 ---
+import { macDownloadsVisible } from '../config/downloads';
 import { site } from '../config/site';
+import { installCommand } from '../data/install-prompt';
+import { loadGithubSnapshot } from '../data/github';
 import Icon from './Icon.astro';
+
+const github = await loadGithubSnapshot();
+const showDownloads = macDownloadsVisible(
+	import.meta.env.PUBLIC_AGENTGAUGE_DOWNLOADS_ENABLED,
+	github.release?.assets,
+);
 ---
 
 <section class="py-16 sm:py-24">
@@ -21,18 +30,15 @@ import Icon from './Icon.astro';
 				See your remaining quota before it runs out
 			</h2>
 			<p class="mx-auto mt-4 max-w-xl text-lg leading-relaxed text-pretty text-muted-foreground">
-				{
-					site.downloadsAvailable
-						? 'AgentGauge is in early access, and macOS is the only platform we have shipped.'
-						: 'AgentGauge is in early access and macOS is the only platform we have shipped. The repository carries the roadmap, the product requirements, and the open questions.'
-				}
+				macOS is the only platform exercised so far. The downloads page lists the DMG, the installer
+				script, Homebrew, and a local build.
 			</p>
 
 			<div class="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
 				{
-					site.downloadsAvailable ? (
+					showDownloads ? (
 						<a
-							href={`${site.downloadsBaseUrl}/AgentGauge-universal.dmg`}
+							href="/downloads"
 							class="inline-flex h-12 items-center justify-center gap-2 rounded-md bg-brand-ink px-7 text-sm font-semibold text-background transition-opacity hover:opacity-90 dark:bg-foreground dark:text-background"
 						>
 							Download for macOS
@@ -48,7 +54,7 @@ import Icon from './Icon.astro';
 					)
 				}
 				<a
-					href={`${site.repository}#readme`}
+					href="/docs"
 					class="inline-flex h-12 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised px-7 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
 				>
 					Read the docs
@@ -56,21 +62,10 @@ import Icon from './Icon.astro';
 				</a>
 			</div>
 			{
-				site.downloadsAvailable && (
-					<div class="mx-auto mt-6 grid max-w-2xl gap-4 text-left sm:grid-cols-2">
-						<div>
-							<p class="text-sm font-semibold text-foreground">Homebrew</p>
-							<code class="mt-2 block break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-muted-foreground">
-								brew install --cask --appdir="$HOME/Applications" SOUMITRO-SAHA/agentgauge/agentgauge
-							</code>
-						</div>
-						<div>
-							<p class="text-sm font-semibold text-foreground">Installer script</p>
-							<code class="mt-2 block break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-muted-foreground">
-								curl -fsSL {site.installerUrl} | sh
-							</code>
-						</div>
-					</div>
+				showDownloads && (
+					<p class="mx-auto mt-6 max-w-xl font-mono text-xs break-all text-muted-foreground">
+						{installCommand}
+					</p>
 				)
 			}
 		</div>

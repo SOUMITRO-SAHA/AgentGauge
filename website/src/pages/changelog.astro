@@ -1,0 +1,44 @@
+---
+import { site } from '../config/site';
+import { formatUtcDate, loadGithubSnapshot } from '../data/github';
+import Page from '../layouts/Page.astro';
+
+const github = await loadGithubSnapshot();
+const release = github.release;
+---
+
+<Page title="AgentGauge changelog" description="The latest stable AgentGauge release, with a link to the repository changelog.">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Changelog</p>
+	<h1>Changelog</h1>
+	{
+		release ? (
+			<>
+				<h2>{release.name}</h2>
+				<p>
+					Published {formatUtcDate(release.publishedAt)}. This is the latest stable GitHub release
+					as of {formatUtcDate(github.fetchedAt)}
+					{github.source === 'cache' ? ' (cached)' : ''}.
+				</p>
+				<p>
+					<a href={release.htmlUrl}>Read the release notes and download the assets</a>.
+				</p>
+				<h2>Assets in that release</h2>
+				<ul>
+					{release.assets.map((asset) => (
+						<li>
+							<code>{asset}</code>
+						</li>
+					))}
+				</ul>
+			</>
+		) : (
+			<p>The latest stable release could not be loaded. Use the repository releases page.</p>
+		)
+	}
+	<h2>Unreleased work</h2>
+	<p>
+		Changes that have landed in the repository after the tagged release are listed in
+		<a href={`${site.repository}/blob/main/CHANGELOG.md`}>CHANGELOG.md</a>. That file’s Unreleased
+		section is not a second published version.
+	</p>
+</Page>

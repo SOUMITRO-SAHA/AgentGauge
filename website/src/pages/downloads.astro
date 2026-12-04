@@ -1,0 +1,94 @@
+---
+import { UNIVERSAL_DMG } from '../config/downloads';
+import { site } from '../config/site';
+import { formatUtcDate, loadGithubSnapshot, releaseAssetUrl } from '../data/github';
+import { installCommand } from '../data/install-prompt';
+import Page from '../layouts/Page.astro';
+
+const github = await loadGithubSnapshot();
+const release = github.release;
+const dmgs = (release?.assets ?? [])
+	.filter((name) => name.endsWith('.dmg'))
+	.filter((name) => name === UNIVERSAL_DMG || !name.includes('universal'))
+	.sort((a, b) => {
+		if (a === UNIVERSAL_DMG) return -1;
+		if (b === UNIVERSAL_DMG) return 1;
+		return a.localeCompare(b);
+	});
+const homebrew = 'brew install --cask --appdir="$HOME/Applications" SOUMITRO-SAHA/agentgauge/agentgauge';
+const source = `git clone ${site.repository}.git
+cd AgentGauge/app
+bun install
+bun run build:install`;
+---
+
+<Page title="Download AgentGauge" description="macOS downloads for AgentGauge: universal DMG, installer script, Homebrew, and a local build." width="wide">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Downloads</p>
+	<h1>Download AgentGauge for macOS</h1>
+	<p>
+		macOS is the only platform with a published build. Apple Silicon and Intel are both in the
+		universal disk image. Builds are ad-hoc signed and not notarized, so the first launch can show
+		a Gatekeeper warning. That warning is Apple’s publisher check.
+	</p>
+	{
+		release ? (
+			<p>
+				Latest stable release: <a href={release.htmlUrl}>{release.name}</a>, published {formatUtcDate(release.publishedAt)}.
+				GitHub figures on this page are as of {formatUtcDate(github.fetchedAt)}
+				{github.source === 'cache' ? ' (cached)' : ''}.
+			</p>
+		) : (
+			<p>
+				A verified release snapshot was not available while this page was built.
+				<a href={`${site.repository}/releases`}> Open GitHub releases</a>.
+			</p>
+		)
+	}
+
+	<h2>Disk images</h2>
+	{
+		dmgs.length > 0 && release ? (
+			<ul>
+				{dmgs.map((name) => (
+					<li>
+						<a href={releaseAssetUrl(release.tag, name)}>{name}</a>
+						{name === UNIVERSAL_DMG ? ' — works on Apple Silicon and Intel' : ''}
+					</li>
+				))}
+			</ul>
+		) : (
+			<p>
+				The stable alias remains <a href={`${site.downloadsBaseUrl}/${UNIVERSAL_DMG}`}>{UNIVERSAL_DMG}</a> once a release publishes it.
+			</p>
+		)
+	}
+
+	<h2>Installer script</h2>
+	<p>
+		The script accepts Apple Silicon and Intel, checks the release manifest, SHA-256, and code seal,
+		then copies the app to <code>~/Applications</code>. Piping a remote script is a trust decision;
+		the DMG is the same bits without the pipe.
+	</p>
+	<pre><code>{installCommand}</code></pre>
+
+	<h2>Homebrew</h2>
+	<p>
+		The release workflow publishes a cask to the public tap <code>SOUMITRO-SAHA/homebrew-agentgauge</code>.
+		Install into your user Applications folder:
+	</p>
+	<pre><code>{homebrew}</code></pre>
+
+	<h2>Build from source</h2>
+	<p>
+		Use this when you want the binary produced on your machine. You need Bun, Rust, and Xcode 16 or
+		later for the widget. A failed build leaves an existing install in place.
+	</p>
+	<pre><code>{source}</code></pre>
+
+	<h2>First launch</h2>
+	<p>
+		If macOS blocks the app, Control-click <code>AgentGauge.app</code> and choose Open, or allow it
+		in System Settings → Privacy & Security. The widget is added afterward from the macOS widget
+		gallery. The app does not place it.
+	</p>
+</Page>

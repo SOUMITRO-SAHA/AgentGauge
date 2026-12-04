@@ -1,0 +1,17 @@
+---
+import Integrations from '../components/Integrations.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import Base from '../layouts/Base.astro';
+---
+
+<Base
+	title="AgentGauge integrations"
+	description="Which coding harnesses AgentGauge reads today, and which are still planned."
+>
+	<SiteHeader />
+	<main id="main">
+		<Integrations />
+	</main>
+	<SiteFooter />
+</Base>

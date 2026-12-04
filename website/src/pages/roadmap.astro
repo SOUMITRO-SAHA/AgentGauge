@@ -1,0 +1,68 @@
+---
+import { site } from '../config/site';
+import { loadGithubSnapshot } from '../data/github';
+import Page from '../layouts/Page.astro';
+
+const github = await loadGithubSnapshot();
+const items = [
+	{
+		state: 'In progress',
+		title: 'Release hardening',
+		body: 'Keep package claims aligned with tested artifacts, and keep unsupported or stale readings explicit.',
+	},
+	{
+		state: 'Planned',
+		title: 'Verified rollover',
+		body: 'Call a rollover verified only when fresh source snapshots show a new provider window. Until then, kickoff follows the reported reset and says so.',
+	},
+	{
+		state: 'Planned',
+		title: 'Broader OpenCode coverage',
+		body: 'Evaluate OpenCode’s own harness interfaces separately from the connected coding-plan readers that already ship.',
+	},
+	{
+		state: 'Planned',
+		title: 'Pi',
+		body: 'Add only the Pi capabilities that a supported local interface actually exposes.',
+	},
+	{
+		state: 'Future',
+		title: 'More harnesses',
+		body: 'Claude Code, Kilo Code, and Kimi Code are evaluated one at a time, after Pi. Kimi Code is not the Kimi coding plan.',
+	},
+	{
+		state: 'Research',
+		title: 'Analytics permission model',
+		body: 'Local history stays distinct from provider usage and from estimated cost. Coverage stays visible.',
+	},
+	{
+		state: 'Final phase',
+		title: 'Multiple accounts',
+		body: 'Deferred until the single-account readers and their limits are settled.',
+	},
+];
+---
+
+<Page title="AgentGauge roadmap" description="What AgentGauge is working toward, without dated delivery promises.">
+	<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">Roadmap</p>
+	<h1>Roadmap</h1>
+	<p>
+		This follows <a href={`${site.repository}/blob/main/ROADMAP.md`}>ROADMAP.md</a>. It is a direction,
+		not a delivery date.
+		{
+			github.release
+				? ` The latest stable GitHub release is ${github.release.tag}. The roadmap file still describes the original 0.1.0 feature lock as a point-in-time scope.`
+				: ''
+		}
+	</p>
+	<p>Windows and Linux are not verified. Background scheduling on those platforms is unimplemented.</p>
+	<ul>
+		{
+			items.map((item) => (
+				<li>
+					<strong>{item.state}.</strong> {item.title}. {item.body}
+				</li>
+			))
+		}
+	</ul>
+</Page>

@@ -1,0 +1,17 @@
+---
+import AgentInstall from '../components/AgentInstall.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import Base from '../layouts/Base.astro';
+---
+
+<Base
+	title="Install AgentGauge with an agent"
+	description="Copy an installation prompt for your coding agent, or open it in Cursor."
+>
+	<SiteHeader />
+	<main id="main">
+		<AgentInstall />
+	</main>
+	<SiteFooter />
+</Base>

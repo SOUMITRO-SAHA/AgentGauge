@@ -17,9 +17,9 @@ const ogImage = new URL('/brand_logo.png', Astro.site);
 const themeInit = `(() => {
 	try {
 		const stored = localStorage.getItem('theme');
-		const dark = stored
-			? stored === 'dark'
-			: matchMedia('(prefers-color-scheme: dark)').matches;
+		const mode = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+		const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+		document.documentElement.dataset.theme = mode;
 		document.documentElement.classList.toggle('dark', dark);
 	} catch {}
 })();`;
@@ -44,6 +44,34 @@ const revealInit = `(() => {
 	);
 	targets.forEach((el) => observer.observe(el));
 })();`;
+
+const copyInit = `(() => {
+	const flash = (label, next) => {
+		if (!label) return;
+		const previous = label.textContent;
+		label.textContent = next;
+		window.setTimeout(() => {
+			label.textContent = previous;
+		}, 1600);
+	};
+	document.addEventListener('click', async (event) => {
+		const target = event.target;
+		if (!(target instanceof Element)) return;
+		const button = target.closest('button');
+		if (!button) return;
+		const label = button.querySelector('[data-copy-label]');
+		const sourceId = button.getAttribute('data-copy-target');
+		const direct = button.getAttribute('data-copy');
+		const value = sourceId ? document.getElementById(sourceId)?.textContent : direct;
+		if (!value) return;
+		try {
+			await navigator.clipboard.writeText(value);
+			flash(label, 'Copied');
+		} catch {
+			flash(label, 'Copy failed');
+		}
+	});
+})();`;
 ---
 
 <!doctype html>
@@ -67,6 +95,7 @@ const revealInit = `(() => {
 		<meta name="theme-color" content="#111827" media="(prefers-color-scheme: dark)" />
 		<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 
+		<link rel="alternate" type="text/plain" href="/llms.txt" title="AgentGauge for agents" />
 		<link rel="icon" type="image/svg+xml" href="/logo.svg" />
 		<link rel="apple-touch-icon" href="/brand_logo.png" />
 
@@ -87,5 +116,6 @@ const revealInit = `(() => {
 		>
 		<slot />
 		<script is:inline set:html={revealInit} />
+		<script is:inline set:html={copyInit} />
 	</body>
 </html>

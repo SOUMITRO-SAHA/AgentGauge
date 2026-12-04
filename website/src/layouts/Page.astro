@@ -1,0 +1,24 @@
+---
+import Base from './Base.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+
+interface Props {
+	title: string;
+	description: string;
+	width?: 'prose' | 'wide';
+}
+
+const { title, description, width = 'prose' } = Astro.props;
+const column = width === 'wide' ? 'max-w-6xl' : 'max-w-3xl';
+---
+
+<Base title={title} description={description}>
+	<SiteHeader />
+	<main id="main">
+		<article class:list={['mx-auto w-full px-4 py-16 sm:px-6 sm:py-24', column, 'prose-site']}>
+			<slot />
+		</article>
+	</main>
+	<SiteFooter />
+</Base>

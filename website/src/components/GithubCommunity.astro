@@ -1,0 +1,70 @@
+---
+import { site } from '../config/site';
+import { formatUtcDate, loadGithubSnapshot } from '../data/github';
+import Icon from './Icon.astro';
+
+const github = await loadGithubSnapshot();
+const release = github.release;
+const stats = [
+	{ label: 'Stars', value: github.stars },
+	{ label: 'Forks', value: github.forks },
+	{ label: 'Latest release', value: release?.tag ?? null },
+	{ label: 'Release date', value: release ? formatUtcDate(release.publishedAt) : null },
+];
+---
+
+<section id="github" class="scroll-mt-24 border-y border-border bg-surface-sunken/40 py-16 sm:py-24">
+	<div class="mx-auto w-full max-w-6xl px-4 sm:px-6">
+		<div class="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
+			<div class="max-w-2xl">
+				<p class="text-sm font-semibold tracking-wide text-brand-teal uppercase">GitHub</p>
+				<h2 class="mt-3 font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
+					The repository is the product record
+				</h2>
+				<p class="mt-3 text-lg leading-relaxed text-muted-foreground">
+					Source, releases, and discussions live on {site.repository.replace('https://github.com/', '')}.
+					Figures below come from the public GitHub API
+					{github.source === 'cache' ? 'via the last cached response' : ''}, as of {formatUtcDate(github.fetchedAt)}.
+				</p>
+			</div>
+			<div class="flex flex-wrap gap-2">
+				<a
+					href={site.repository}
+					class="inline-flex h-10 items-center gap-2 rounded-md bg-brand-ink px-4 text-sm font-semibold text-background hover:opacity-90 dark:bg-foreground dark:text-background"
+				>
+					<Icon name="star" class="size-4" />
+					Star on GitHub
+				</a>
+				<a
+					href={release?.htmlUrl ?? `${site.repository}/releases`}
+					class="inline-flex h-10 items-center gap-2 rounded-md border border-border bg-surface-raised px-4 text-sm font-semibold text-foreground hover:bg-muted"
+				>
+					<Icon name="download-simple" class="size-4" />
+					Latest release
+				</a>
+				<a
+					href={`${site.repository}/discussions`}
+					class="inline-flex h-10 items-center rounded-md border border-border bg-surface-raised px-4 text-sm font-semibold text-foreground hover:bg-muted"
+				>
+					Discussions
+				</a>
+			</div>
+		</div>
+
+		<dl class="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+			{
+				stats.map((stat) => (
+					<div class="rounded-lg border border-border/70 bg-surface-raised/80 px-5 py-4">
+						<dt class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{stat.label}</dt>
+						<dd class="mt-2 font-display text-2xl font-bold text-foreground tabular">
+							{stat.value === null ? '—' : stat.value}
+						</dd>
+					</div>
+				))
+			}
+		</dl>
+		<p class="mt-4 text-sm text-muted-foreground">
+			Starring from this page opens GitHub. Nothing on the site stars the repository for you.
+		</p>
+	</div>
+</section>

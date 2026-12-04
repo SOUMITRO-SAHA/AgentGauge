@@ -1,10 +1,18 @@
 ---
+import { macDownloadsVisible } from '../config/downloads';
 import { site } from '../config/site';
+import { loadGithubSnapshot } from '../data/github';
 import Icon from './Icon.astro';
 import Logo from './Logo.astro';
 
+const github = await loadGithubSnapshot();
+const showDownloads = macDownloadsVisible(
+	import.meta.env.PUBLIC_AGENTGAUGE_DOWNLOADS_ENABLED,
+	github.release?.assets,
+);
+
 const assurances = [
-	{ icon: 'lock-simple' as const, label: 'No API keys, ever' },
+	{ icon: 'lock-simple' as const, label: 'No keys to paste' },
 	{ icon: 'desktop' as const, label: 'Runs entirely on your Mac' },
 	{ icon: 'shield-check' as const, label: 'No account, no usage uploads' },
 ];
@@ -54,16 +62,16 @@ const assurances = [
 		</h1>
 
 		<p class="mt-6 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground">
-			AgentGauge reads the coding harnesses you already run — Codex, and the plans OpenCode
-			has connected — and shows the usage windows, reset times, and honest numbers they
-			actually expose. It never asks for your API keys.
+			AgentGauge reads the coding harnesses already on your Mac — Codex, the Z.AI, MiniMax, and
+			Kimi plans OpenCode has connected, and Antigravity — and shows the usage windows and reset
+			times those sources actually report.
 		</p>
 
 		<div class="mt-9 flex flex-col items-center gap-3 sm:flex-row">
 			{
-				site.downloadsAvailable ? (
+				showDownloads ? (
 					<a
-						href={`${site.downloadsBaseUrl}/AgentGauge-universal.dmg`}
+						href="/downloads"
 						class="inline-flex h-12 items-center justify-center gap-2 rounded-md bg-brand-ink px-7 text-sm font-semibold text-background transition-all hover:opacity-90 dark:bg-foreground dark:text-background"
 					>
 						Download for macOS

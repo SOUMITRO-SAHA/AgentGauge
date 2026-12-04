@@ -1,29 +1,39 @@
 ---
-import Base from '../layouts/Base.astro';
-import SiteHeader from '../components/SiteHeader.astro';
-import Hero from '../components/Hero.astro';
-import Concepts from '../components/Concepts.astro';
-import Pillars from '../components/Pillars.astro';
-import HowItWorks from '../components/HowItWorks.astro';
-import Features from '../components/Features.astro';
-import Integrations from '../components/Integrations.astro';
-import Principles from '../components/Principles.astro';
-import Faq from '../components/Faq.astro';
+import AgentInstall from '../components/AgentInstall.astro';
 import CallToAction from '../components/CallToAction.astro';
+import Concepts from '../components/Concepts.astro';
+import Faq from '../components/Faq.astro';
+import Features from '../components/Features.astro';
+import GithubCommunity from '../components/GithubCommunity.astro';
+import Hero from '../components/Hero.astro';
+import HowItWorks from '../components/HowItWorks.astro';
+import Integrations from '../components/Integrations.astro';
+import Pillars from '../components/Pillars.astro';
+import Principles from '../components/Principles.astro';
+import ReleaseBanner from '../components/ReleaseBanner.astro';
+import Screens from '../components/Screens.astro';
 import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import Widgets from '../components/Widgets.astro';
 import { site } from '../config/site';
+import Base from '../layouts/Base.astro';
 ---
 
 <Base title={`${site.name} — know your AI coding quota before it runs out`} description={site.description}>
 	<SiteHeader />
+	<ReleaseBanner />
 	<main id="main">
 		<Hero />
-		<Concepts />
-		<Pillars />
-		<HowItWorks />
-		<Features />
+		<Screens />
 		<Integrations />
+		<Pillars />
+		<Features />
+		<Concepts />
+		<HowItWorks />
+		<Widgets />
+		<AgentInstall />
 		<Principles />
+		<GithubCommunity />
 		<Faq />
 		<CallToAction />
 	</main>
