@@ -309,6 +309,30 @@ impl WidgetSnapshot {
             providers,
         }
     }
+
+    /// Whether two snapshots carry the same quotas, ignoring when each
+    /// reading was taken. A publish whose quotas match the previous
+    /// snapshot's has nothing new to show the widget, so the host skips the
+    /// timeline reload — WidgetKit budgets reloads, and spending that
+    /// budget on unchanged numbers leaves none for the user's own refresh.
+    pub(crate) fn same_quotas(&self, other: &WidgetSnapshot) -> bool {
+        self.version == other.version
+            && self.providers.len() == other.providers.len()
+            && self
+                .providers
+                .iter()
+                .zip(&other.providers)
+                .all(|(left, right)| {
+                    left.provider == right.provider
+                        && left.display_name == right.display_name
+                        && left.plan == right.plan
+                        && left.freshness == right.freshness
+                        && left.reason == right.reason
+                        && left.five_hour == right.five_hour
+                        && left.weekly == right.weekly
+                        && left.quota_groups == right.quota_groups
+                })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +428,9 @@ impl SnapshotStore {
         }
     }
 
-    pub fn publish(&self, updates: &[UsageSnapshot], now_secs: i64) -> Result<(), Error> {
+    /// Merges and writes the snapshot, reporting whether its quotas changed
+    /// from what was on disk — the signal to ask WidgetKit for a reload.
+    pub fn publish(&self, updates: &[UsageSnapshot], now_secs: i64) -> Result<bool, Error> {
         let _guard = SNAPSHOT_PUBLISH_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -417,7 +443,10 @@ impl SnapshotStore {
                 None
             }
         };
-        self.write(&WidgetSnapshot::merge(previous, updates, now_secs))
+        let merged = WidgetSnapshot::merge(previous.clone(), updates, now_secs);
+        let changed = previous.is_none_or(|previous| !previous.same_quotas(&merged));
+        self.write(&merged)?;
+        Ok(changed)
     }
 
     /// Writes the snapshot atomically.
@@ -1123,7 +1152,7 @@ mod tests {
         );
     }
 
-    fn usage_with_both_windows() -> UsageSnapshot {
+    pub(crate) fn usage_with_both_windows() -> UsageSnapshot {
         use crate::shared::domain::{PlanKind, UsagePermission, UsageWindow};
         let five_hour = UsageWindow::new("5h", 12, Some(300), Some(1_700_000_000 + 17_760));
         let weekly = UsageWindow::new("weekly", 54, Some(10_080), Some(1_700_000_000 + 345_600));

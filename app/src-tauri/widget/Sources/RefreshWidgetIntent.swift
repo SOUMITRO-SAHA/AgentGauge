@@ -27,10 +27,21 @@ struct RefreshWidgetIntent: AppIntent {
                     return .result()
                 }
             }
-            try WidgetRefreshRequest(id: request.id, state: "failure")
-                .writeResult()
+            if WidgetRefreshRequest.mayWriteTimeoutFailure(
+                result: WidgetRefreshRequest.result(),
+                currentRequestID: WidgetRefreshRequest.currentRequestID,
+                ownID: request.id
+            ) {
+                try? WidgetRefreshRequest(id: request.id, state: "failure").writeResult()
+            }
         } catch {
-            try? WidgetRefreshRequest(id: request.id, state: "failure").writeResult()
+            if WidgetRefreshRequest.mayWriteTimeoutFailure(
+                result: WidgetRefreshRequest.result(),
+                currentRequestID: WidgetRefreshRequest.currentRequestID,
+                ownID: request.id
+            ) {
+                try? WidgetRefreshRequest(id: request.id, state: "failure").writeResult()
+            }
         }
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
         return .result()
@@ -59,6 +70,23 @@ struct WidgetRefreshRequest: Codable {
     static func result() -> Self? {
         guard let data = try? Data(contentsOf: resultURL) else { return nil }
         return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    static var currentRequestID: String? {
+        guard let data = try? Data(contentsOf: requestURL),
+              let request = try? JSONDecoder().decode(Self.self, from: data) else {
+            return nil
+        }
+        return request.id
+    }
+
+    /// Whether a timed-out intent may still write its own failure: only when
+    /// nobody has answered this tap yet and no newer tap has replaced its
+    /// request. Writing over the host's late success — or over a newer
+    /// tap's pending state — makes the widget report a failure that never
+    /// happened, which is exactly the unreliability users see.
+    static func mayWriteTimeoutFailure(result: Self?, currentRequestID: String?, ownID: String) -> Bool {
+        result?.id != ownID && currentRequestID == ownID
     }
 
     static var isPending: Bool {

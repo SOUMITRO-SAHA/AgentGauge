@@ -225,6 +225,7 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
         }),
 
         AppRequest::SetKickoffEnabled { kind, enabled } => {
+            ensure_kickoff_supported(kind)?;
             let store = require_kickoff_store(state)?;
             let (model_id, minimum_effort) = if enabled {
                 let current = store
@@ -267,6 +268,7 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
         }
 
         AppRequest::SetKickoffModel { kind, model_id } => {
+            ensure_kickoff_supported(kind)?;
             let store = require_kickoff_store(state)?;
             let models = state.registry.kickoff_models(kind)?;
             let model = models
@@ -288,6 +290,7 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
         }
 
         AppRequest::SetKickoffEffort { kind, effort_id } => {
+            ensure_kickoff_supported(kind)?;
             let store = require_kickoff_store(state)?;
             let schedule = store.load();
             let stored_model = schedule
@@ -362,6 +365,19 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
 /// The clock at the moment a kickoff decision is made.
 fn now_millis() -> i64 {
     crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock)
+}
+
+/// Antigravity can be monitored for rollovers but never kicked off: its
+/// provider refuses every quota-spending send, so scheduling one would only
+/// ever record failures. The refusal names the monitor as the supported
+/// surface instead of a generic models error.
+fn ensure_kickoff_supported(kind: ProviderKind) -> Result<(), Error> {
+    if kind == ProviderKind::Antigravity {
+        return Err(Error::invalid_request(
+            "Sending a kickoff is not supported for Antigravity. Its rollover monitor is available in Automation.",
+        ));
+    }
+    Ok(())
 }
 
 /// The kickoff store, or the honest refusal when there is nowhere to keep a
@@ -458,7 +474,8 @@ fn publish_snapshot(state: &AppState, snapshots: &[UsageSnapshot]) {
     // The bridge reload is best-effort: a rejection only means the widget
     // refreshes on WidgetKit's own cadence instead of immediately.
     match store.publish(snapshots, now) {
-        Ok(()) => crate::modules::widget::request_timeline_reload(),
+        Ok(true) => crate::modules::widget::request_timeline_reload(),
+        Ok(false) => {}
         Err(error) => {
             log::warn!("could not publish widget snapshot: {}", error.message);
         }

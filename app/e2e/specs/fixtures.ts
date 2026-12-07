@@ -1111,7 +1111,7 @@ async function installDispatchOnce(fixtures: DispatchFixtures) {
             w.__ismAutomationRunning__[request.kind] =
               request.type === "startAutomation";
           }
-          const kinds = ["codex", "zai", "minimax", "kimi"];
+          const kinds = ["codex", "zai", "minimax", "kimi", "antigravity"];
           const running = w.__ismAutomationRunning__;
           return {
             type: "automation",
