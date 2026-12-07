@@ -27,6 +27,13 @@ All notable changes to AgentGauge are documented in this file.
   `-dev` data files, log directory, sandbox container contents, and its
   pluginkit/LaunchServices registrations. The production install is untouched;
   a placed Dev widget is removed by hand (macOS owns placement).
+- **Antigravity automation monitor:** the Automation screen gains a
+  monitor-only Antigravity card (shown while the CLI is detected) with the
+  same persisted start/stop choice and rollover acknowledgement as the other
+  subs, driven by the soonest reset across its quota groups. Unused windows'
+  rolling-horizon creep is not reported as a rollover, and no "Hi" is ever
+  sent for Antigravity — checks read the internal `/usage` command and spend
+  no quota.
 
 ### Fixed
 
@@ -44,3 +51,8 @@ All notable changes to AgentGauge are documented in this file.
   RFC3339 fractional seconds and numeric reset-time offsets, answers an
   absent session record as empty rather than failed, and no longer panics on
   non-ASCII values in third-party summary databases.
+- Widget manual refresh no longer reports phantom failures: the host answers
+  every well-formed refresh request (including stale ones) and logs each
+  outcome, a timed-out widget intent cannot overwrite the host's late
+  success or a newer tap, and snapshot publishes only ask WidgetKit to
+  reload when the quotas actually changed.

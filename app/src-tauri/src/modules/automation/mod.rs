@@ -47,12 +47,63 @@ pub use store::{AutomationRecord, AutomationStore};
 const POLL_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Every sub the app knows, in the order the screens render them.
-const ALL_KINDS: [ProviderKind; 4] = [
+const ALL_KINDS: [ProviderKind; 5] = [
     ProviderKind::Codex,
     ProviderKind::Zai,
     ProviderKind::Minimax,
     ProviderKind::Kimi,
+    ProviderKind::Antigravity,
 ];
+
+/// Slack the quota-group rollover rule demands beyond the elapsed time
+/// between polls. An unused multi-pool window reports its reset as a
+/// rolling horizon — fixed span ahead of the read — so the observed reset
+/// creeps forward by roughly the poll gap on every poll. A real fresh
+/// window jumps by hours (five-hour) or days (weekly), dwarfing both the
+/// gap and this slack.
+const GROUP_CREEP_SLACK_MS: i64 = 60_000;
+
+/// The reset a snapshot's monitor tracks: for a multi-pool provider, the
+/// soonest reset across every quota group's windows; otherwise the single
+/// five-hour window's reset.
+fn candidate_reset(snapshot: &UsageSnapshot) -> Option<i64> {
+    if !snapshot.quota_groups.is_empty() {
+        return snapshot
+            .quota_groups
+            .iter()
+            .flat_map(|group| [&group.five_hour, &group.weekly, &group.detail])
+            .flatten()
+            .filter_map(|window| window.resets_at)
+            .min();
+    }
+    snapshot
+        .five_hour
+        .as_ref()
+        .and_then(|window| window.resets_at)
+}
+
+/// Whether a multi-pool snapshot's soonest reset advancing past the last
+/// observed one means a fresh window opened, rather than an unused
+/// window's rolling horizon creeping by the poll gap.
+fn group_advanced(
+    previous: Option<i64>,
+    candidate: Option<i64>,
+    last_polled_at: Option<i64>,
+    now_ms: i64,
+) -> bool {
+    let (Some(previous), Some(candidate)) = (previous, candidate) else {
+        return false;
+    };
+    if candidate <= previous {
+        return false;
+    }
+    match last_polled_at {
+        Some(last) => {
+            (candidate - previous) * 1_000 > (now_ms - last).max(0) + GROUP_CREEP_SLACK_MS
+        }
+        None => true,
+    }
+}
 
 /// One sub's monitor state — what the wire carries and what the runner keeps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,7 +179,8 @@ impl Monitor {
     /// observed reset to the hook the composition root wired (the kickoff
     /// schedule consumes it).
     fn record(&self, snapshot: UsageSnapshot, now_ms: i64) {
-        let resets_at = snapshot.five_hour.as_ref().and_then(|w| w.resets_at);
+        let from_groups = !snapshot.quota_groups.is_empty();
+        let resets_at = candidate_reset(&snapshot);
 
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -136,10 +188,21 @@ impl Monitor {
 
         // A forward-moving reset time is the only local signal that a new
         // window opened. The first reading establishes the baseline and must
-        // not be reported as a rollover.
-        let advanced = match (state.observed_resets_at, resets_at) {
-            (Some(previous), Some(current)) => current > previous,
-            _ => false,
+        // not be reported as a rollover. Multi-pool providers take the
+        // creep-tolerant rule: their unused windows report rolling horizons
+        // that advance by the poll gap without any window opening.
+        let advanced = if from_groups {
+            group_advanced(
+                state.observed_resets_at,
+                resets_at,
+                state.last_polled_at,
+                now_ms,
+            )
+        } else {
+            match (state.observed_resets_at, resets_at) {
+                (Some(previous), Some(current)) => current > previous,
+                _ => false,
+            }
         };
 
         if advanced {
@@ -161,7 +224,7 @@ impl Monitor {
         drop(state);
 
         if let Some(on_reading) = &self.on_reading {
-            on_reading(self.kind, resets_at);
+            on_reading(self.kind, if from_groups { None } else { resets_at });
         }
         self.persist(enabled);
     }
@@ -480,17 +543,24 @@ impl AutomationRunner {
         };
         for kind in due {
             if let Ok(snapshot) = self.registry.usage(kind) {
-                let resets_at = snapshot
-                    .five_hour
-                    .as_ref()
-                    .and_then(|window| window.resets_at);
+                let from_groups = !snapshot.quota_groups.is_empty();
+                let resets_at = candidate_reset(&snapshot);
                 let _ = store.update(kind, |mut latest| {
                     if latest.enabled {
-                        if latest
-                            .observed_resets_at
-                            .zip(resets_at)
-                            .is_some_and(|(old, new)| new > old)
-                        {
+                        let advanced = if from_groups {
+                            group_advanced(
+                                latest.observed_resets_at,
+                                resets_at,
+                                latest.last_polled_at,
+                                now,
+                            )
+                        } else {
+                            latest
+                                .observed_resets_at
+                                .zip(resets_at)
+                                .is_some_and(|(old, new)| new > old)
+                        };
+                        if advanced {
                             latest.rolled_over = true;
                             latest.rolled_over_at = Some(now);
                         }
@@ -502,7 +572,7 @@ impl AutomationRunner {
                     latest
                 });
                 if let Some(on_reading) = &self.on_reading {
-                    on_reading(kind, resets_at);
+                    on_reading(kind, if from_groups { None } else { resets_at });
                 }
             }
         }
@@ -584,6 +654,136 @@ mod tests {
             weekly: None,
             quota_groups: Vec::new(),
         }
+    }
+
+    /// A multi-pool snapshot like Antigravity's: no single five-hour window,
+    /// one reset per quota group.
+    fn group_snapshot(
+        provider: ProviderKind,
+        resets: &[(Option<i64>, Option<i64>)],
+    ) -> UsageSnapshot {
+        use crate::shared::domain::QuotaGroup;
+        let quota_groups = resets
+            .iter()
+            .enumerate()
+            .map(|(index, (five_hour, weekly))| QuotaGroup {
+                id: format!("group-{index}"),
+                label: format!("Group {index}"),
+                five_hour: five_hour.map(|r| UsageWindow::new("5h", 10, Some(300), Some(r))),
+                weekly: weekly.map(|r| UsageWindow::new("weekly", 10, Some(10_080), Some(r))),
+                detail: None,
+            })
+            .collect();
+        UsageSnapshot {
+            provider,
+            freshness: Freshness::Live,
+            fetched_at: Some(0),
+            source: "test".into(),
+            reason: None,
+            plan: None,
+            permission: UsagePermission::Allowed,
+            windows: Vec::new(),
+            five_hour: None,
+            weekly: None,
+            quota_groups,
+        }
+    }
+
+    #[test]
+    fn an_unused_group_window_creeping_forward_is_not_a_rollover() {
+        // Antigravity reports an unused weekly window as a rolling horizon:
+        // every read's reset_time sits a fixed span ahead of the read itself,
+        // so the observed reset creeps by the poll gap. That is not a fresh
+        // window opening.
+        let runner = runner(None);
+        let kind = ProviderKind::Antigravity;
+        runner.record(
+            kind,
+            group_snapshot(kind, &[(None, Some(1_000_000))]),
+            10_000,
+        );
+        runner.record(
+            kind,
+            group_snapshot(kind, &[(None, Some(1_000_300))]),
+            310_000,
+        );
+
+        let state = runner.state_for(kind);
+        assert!(!state.rolled_over, "creep must not read as a rollover");
+        assert_eq!(state.observed_resets_at, Some(1_000_300));
+    }
+
+    #[test]
+    fn a_group_window_jumping_forward_is_a_rollover() {
+        let runner = runner(None);
+        let kind = ProviderKind::Antigravity;
+        runner.record(
+            kind,
+            group_snapshot(kind, &[(Some(1_000_000), None)]),
+            10_000,
+        );
+        runner.record(
+            kind,
+            group_snapshot(kind, &[(Some(1_018_000), None)]),
+            310_000,
+        );
+
+        let state = runner.state_for(kind);
+        assert!(state.rolled_over);
+        assert_eq!(state.rolled_over_at, Some(310_000));
+    }
+
+    #[test]
+    fn the_soonest_group_reset_carries_the_monitor_when_families_swap() {
+        // Gemini rolls first, but Claude's still-pending reset becomes the
+        // soonest: the candidate moves forward by an hour, far past creep.
+        let runner = runner(None);
+        let kind = ProviderKind::Antigravity;
+        runner.record(
+            kind,
+            group_snapshot(kind, &[(Some(1_000_000), None), (Some(1_003_600), None)]),
+            10_000,
+        );
+        runner.record(
+            kind,
+            group_snapshot(kind, &[(Some(1_018_000), None), (Some(1_003_600), None)]),
+            310_000,
+        );
+
+        assert!(runner.state_for(kind).rolled_over);
+        assert_eq!(runner.state_for(kind).observed_resets_at, Some(1_003_600));
+    }
+
+    #[test]
+    fn group_readings_never_feed_the_kickoff_hook() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let capture = Arc::clone(&seen);
+        let runner = AutomationRunner::new(Arc::new(ProviderRegistry::new()))
+            .with_clock(Arc::new(FixedClock::new(1_000)))
+            .with_spawner(Arc::new(|_name, _body| None))
+            .with_on_reading(Arc::new(move |kind, resets_at| {
+                capture.lock().expect("seen").push((kind, resets_at));
+            }));
+
+        runner.record(
+            ProviderKind::Antigravity,
+            group_snapshot(ProviderKind::Antigravity, &[(Some(1_000_000), None)]),
+            10_000,
+        );
+
+        assert_eq!(
+            seen.lock().expect("seen").as_slice(),
+            [(ProviderKind::Antigravity, None)],
+            "a group reset must not schedule a kickoff the provider refuses"
+        );
+    }
+
+    #[test]
+    fn the_overview_carries_a_monitor_for_antigravity() {
+        let runner = runner(None);
+        let kinds: Vec<ProviderKind> = runner.overview().iter().map(|state| state.kind).collect();
+        assert!(kinds.contains(&ProviderKind::Antigravity));
+        assert_eq!(kinds.len(), 5, "one monitor row per known sub");
     }
 
     /// A runner whose "threads" are captured, never run: lifecycle assertions
@@ -733,7 +933,7 @@ mod tests {
             assert!(!state.running);
             assert_eq!(state.last_polled_at, None);
         }
-        assert_eq!(runner.overview().len(), 4, "one monitor row per known sub");
+        assert_eq!(runner.overview().len(), 5, "one monitor row per known sub");
     }
 
     #[test]
@@ -863,6 +1063,37 @@ mod tests {
             names.as_slice(),
             ["agentgauge-automation-zai".to_string()],
             "exactly the enabled subs spawn"
+        );
+    }
+
+    #[test]
+    fn resume_persisted_also_starts_an_enabled_antigravity_monitor() {
+        let store = temp_store("resume-antigravity");
+        store
+            .update(ProviderKind::Antigravity, |mut record| {
+                record.enabled = true;
+                record.observed_resets_at = Some(7_000);
+                record
+            })
+            .expect("seeds");
+        let spawner = capturing_spawner();
+        let names = Arc::clone(&spawner);
+        let runner = AutomationRunner::new(Arc::new(ProviderRegistry::new()))
+            .with_clock(Arc::new(FixedClock::new(1_000)))
+            .with_store(store)
+            .with_spawner(Arc::new(move |name, _body| {
+                names.lock().expect("names").push(name.to_string());
+                None
+            }));
+
+        runner.resume_persisted();
+
+        let antigravity = runner.state_for(ProviderKind::Antigravity);
+        assert!(antigravity.running, "the persisted choice must auto-resume");
+        assert_eq!(antigravity.observed_resets_at, Some(7_000));
+        assert_eq!(
+            spawner.lock().expect("names").as_slice(),
+            ["agentgauge-automation-antigravity".to_string()]
         );
     }
 

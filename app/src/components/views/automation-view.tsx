@@ -16,6 +16,7 @@ import { Check, Copy, Play, Stop } from "@phosphor-icons/react";
 
 import {
   automationAtom,
+  cliDetectionAtom,
   kickoffAtom,
   kickoffViewOf,
   subscriptionsAtom,
@@ -40,7 +41,7 @@ import { ViewHeader } from "~/components/views/view-header";
 import { PANEL } from "~/components/dashboard/panel";
 import { useClock } from "~/hooks/use-clock";
 import * as Ipc from "~/lib/ipc";
-import { tabsFrom, formatCountdown, type UsageTab } from "~/lib/usage";
+import { usageTabsFrom, formatCountdown, type UsageTab } from "~/lib/usage";
 
 export function AutomationView({ visible }: { readonly visible: boolean }) {
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
@@ -49,6 +50,7 @@ export function AutomationView({ visible }: { readonly visible: boolean }) {
   const refreshAutomation = useAtomRefresh(automationAtom);
   const refreshKickoff = useAtomRefresh(kickoffAtom);
   const subscriptions = useAtomValue(subscriptionsAtom);
+  const cliDetections = useAtomValue(cliDetectionAtom);
   const nowMs = useClock();
 
   useEffect(() => {
@@ -58,12 +60,22 @@ export function AutomationView({ visible }: { readonly visible: boolean }) {
     }
   }, [visible, refreshAutomation, refreshKickoff]);
 
-  const tabs = tabsFrom(
+  const antigravityInstalled = AsyncResult.match(cliDetections, {
+    onInitial: () => false,
+    onSuccess: (result) =>
+      result.value.some(
+        (status) => status.tool === "antigravity" && status.installed,
+      ),
+    onFailure: () => false,
+  });
+
+  const tabs = usageTabsFrom(
     AsyncResult.match(subscriptions, {
       onInitial: () => [],
       onSuccess: (result) => result.value,
       onFailure: () => [],
     }),
+    antigravityInstalled,
   ).filter(
     (tab): tab is UsageTab & { kind: NonNullable<UsageTab["kind"]> } =>
       tab.kind !== null,
@@ -110,7 +122,8 @@ export function AutomationView({ visible }: { readonly visible: boolean }) {
               tab,
               monitor,
               view,
-              isActive: running && enabled,
+              isActive:
+                tab.kind === "antigravity" ? running : running && enabled,
             };
           });
 
@@ -291,6 +304,12 @@ function ConnectionCard({
     [kind, onChanged],
   );
 
+  if (kind === "antigravity") {
+    return (
+      <AntigravityMonitorCard tab={tab} monitor={monitor} onChanged={onChanged} />
+    );
+  }
+
   return (
     <TooltipProvider>
       <section className={PANEL} data-testid={`automation-panel-${kind}`}>
@@ -342,6 +361,7 @@ function ConnectionCard({
                 view={view}
                 monitor={monitor}
                 nowMs={nowMs}
+                onChanged={onChanged}
               />
             )}
 
@@ -629,19 +649,181 @@ function SchedulerWarning({
   return null;
 }
 
+function AntigravityMonitorCard({
+  tab,
+  monitor,
+  onChanged,
+}: {
+  readonly tab: UsageTab & { kind: NonNullable<UsageTab["kind"]> };
+  readonly monitor: Ipc.AutomationState | null;
+  readonly onChanged: () => void;
+}): ReactElement {
+  const kind = tab.kind;
+  const running = monitor?.running ?? false;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await Effect.runPromise(
+        running ? Ipc.stopAutomation(kind) : Ipc.startAutomation(kind),
+      );
+      onChanged();
+    } catch (cause: unknown) {
+      setError(describeError(cause));
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }, [kind, onChanged, running]);
+
+  const acknowledge = useCallback(() => {
+    void Effect.runPromise(Ipc.acknowledgeRollover(kind))
+      .then(() => onChanged())
+      .catch((cause: unknown) => {
+        setError(describeError(cause));
+        onChanged();
+      });
+  }, [kind, onChanged]);
+
+  return (
+    <section className={PANEL} data-testid={`automation-panel-${kind}`}>
+      <h2 className="mb-4 truncate font-display text-sm font-semibold text-foreground">
+        {tab.label}
+      </h2>
+
+      <div className="flex flex-col gap-4">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          This monitor watches Antigravity&apos;s quota windows roll over.
+          Checking reads the CLI&apos;s own <code>/usage</code> command and
+          spends no quota. Sending a &ldquo;Hi&rdquo; kickoff is not
+          supported for Antigravity, so there is no model to pick and
+          nothing is sent.
+        </p>
+
+        <div className="flex flex-col gap-2 rounded-md bg-surface/60 p-3">
+          <DetailRow
+            testId={`automation-status-${kind}`}
+            label="Monitor"
+            value={running ? "Running" : "Stopped"}
+          />
+          <DetailRow
+            testId={`automation-observed-reset-${kind}`}
+            label="Last reported reset"
+            value={formatTime(monitor?.observedResetsAt ?? null, "Not reported")}
+          />
+          <DetailRow
+            testId={`automation-last-polled-${kind}`}
+            label="Last checked"
+            value={formatTime(monitor?.lastPolledAt ?? null, "Not checked")}
+          />
+          <DetailRow
+            testId={`automation-next-poll-${kind}`}
+            label="Next check"
+            value={formatTime(monitor?.nextPollAt ?? null, "Not scheduled")}
+          />
+          {monitor?.rolledOver && (
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+              <span className="text-sm text-muted-foreground">
+                Window rolled over
+              </span>
+              <span
+                className="text-sm tabular text-foreground"
+                data-testid={`automation-rolled-over-${kind}`}
+              >
+                Detected{" "}
+                {formatTime(monitor.rolledOverAt, "just now")}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={acknowledge}
+                data-testid={`automation-acknowledge-${kind}`}
+              >
+                Acknowledge
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <Button
+          className="w-full"
+          variant={running ? "destructive" : "default"}
+          size="lg"
+          disabled={busy}
+          onClick={() => void toggle()}
+          data-testid={`automation-toggle-${kind}`}
+          aria-pressed={running}
+          aria-label={`${running ? "Stop" : "Start"} monitoring for ${kind}`}
+        >
+          {running ? (
+            <>
+              <Stop aria-hidden="true" weight="fill" />
+              Stop Monitoring
+            </>
+          ) : (
+            <>
+              <Play aria-hidden="true" weight="fill" />
+              Start Monitoring
+            </>
+          )}
+        </Button>
+
+        {error !== null && (
+          <p
+            className="text-xs text-destructive"
+            data-testid={`automation-error-${kind}`}
+          >
+            {error}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function StatusSection({
   kind,
   view,
   monitor,
   nowMs,
+  onChanged,
 }: {
   readonly kind: Ipc.ProviderKind;
   readonly view: Ipc.KickoffView;
   readonly monitor: Ipc.AutomationState | null;
   readonly nowMs: number;
+  readonly onChanged: () => void;
 }) {
+  const acknowledge = useCallback(() => {
+    void Effect.runPromise(Ipc.acknowledgeRollover(kind)).then(onChanged);
+  }, [kind, onChanged]);
+
   return (
     <div className="flex flex-col gap-2 rounded-md bg-surface/60 p-3">
+      {monitor?.rolledOver && (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+          <span className="text-sm text-muted-foreground">
+            Window rolled over
+          </span>
+          <span
+            className="text-sm tabular text-foreground"
+            data-testid={`automation-rolled-over-${kind}`}
+          >
+            Detected {formatTime(monitor.rolledOverAt, "just now")}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={acknowledge}
+            data-testid={`automation-acknowledge-${kind}`}
+          >
+            Acknowledge
+          </Button>
+        </div>
+      )}
       <DetailRow
         testId={`automation-next-${kind}`}
         label='Next "Hi"'

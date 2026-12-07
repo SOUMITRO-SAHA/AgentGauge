@@ -36,6 +36,7 @@ export const config: WebdriverIO.Config = {
       path.join(here, "specs", "features", "usage-tabs.e2e.ts"),
       path.join(here, "specs", "features", "kickoff.e2e.ts"),
       path.join(here, "specs", "features", "automation.e2e.ts"),
+      path.join(here, "specs", "features", "automation-antigravity.e2e.ts"),
       path.join(here, "specs", "features", "widget.e2e.ts"),
       path.join(here, "specs", "features", "widget-setup.e2e.ts"),
       path.join(here, "specs", "features", "settings.e2e.ts"),

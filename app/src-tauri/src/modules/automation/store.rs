@@ -85,6 +85,7 @@ impl AutomationConfig {
                 ProviderKind::Zai,
                 ProviderKind::Minimax,
                 ProviderKind::Kimi,
+                ProviderKind::Antigravity,
             ]
             .into_iter()
             .map(AutomationRecord::new)
@@ -221,7 +222,7 @@ mod tests {
     fn a_missing_document_starts_all_opted_out() {
         let (store, _) = store("missing");
         let config = store.load();
-        assert_eq!(config.records.len(), 4);
+        assert_eq!(config.records.len(), 5);
         assert!(config.records.iter().all(|record| !record.enabled));
     }
 

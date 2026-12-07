@@ -203,8 +203,7 @@ export const ALL_PLANS_TAB: UsageTab = {
  * The tab set for the Stats view: the overview first, then every plan, then
  * Antigravity when its CLI is installed.
  *
- * Distinct from [`tabsFrom`], which Automation and the usage tabs share and
- * which must keep listing plans only.
+ * Distinct from [`tabsFrom`], which lists connected plans only.
  */
 export function statsTabsFrom(
   subscriptions: readonly Ipc.CodingSubscription[],
@@ -214,14 +213,12 @@ export function statsTabsFrom(
 }
 
 /**
- * The tab set for the Usage panel: Codex first, every OpenCode-reported plan
- * after, then Antigravity while its CLI is installed.
- *
- * Distinct from [`tabsFrom`], which Automation shares and which must keep
- * listing plans only: a rollover monitor has nothing to watch on a provider
- * that reports no account-wide window. Antigravity's tab renders the windows
- * its own `/usage` command reports and points at Stats for its session
- * record.
+ * The tab set for the Usage panel and the Automation screen: Codex first,
+ * every OpenCode-reported plan after, then Antigravity while its CLI is
+ * installed. Both surfaces render Antigravity from the windows its own
+ * `/usage` command reports — the Usage tab points at Stats for its session
+ * record, and Automation monitors those windows' resets (its card is
+ * monitor-only, because no kickoff can be sent).
  */
 export function usageTabsFrom(
   subscriptions: readonly Ipc.CodingSubscription[],

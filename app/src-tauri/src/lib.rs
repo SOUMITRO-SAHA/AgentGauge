@@ -119,6 +119,11 @@ pub fn run() {
         if modules::background::agent::is_installed() && is_service_running() {
             return;
         }
+        if let Some(home) = std::env::var_os("HOME") {
+            if let Some(dir) = shared::logging::app_log_dir_from_home(&home) {
+                let _ = shared::logging::init(Arc::new(shared::clock::SystemClock), dir);
+            }
+        }
         std::process::exit(process_widget_refresh(&ProviderRegistry::new()));
     }
 

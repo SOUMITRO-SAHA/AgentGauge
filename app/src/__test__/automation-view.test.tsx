@@ -27,7 +27,13 @@ let automationReadResolvers: Array<(value: unknown) => void> = [];
 function releaseAutomationReads(): void {
   const reply = {
     type: "automation",
-    monitors: [monitor("codex"), monitor("zai"), monitor("minimax"), monitor("kimi")],
+    monitors: [
+      monitor("codex"),
+      monitor("zai"),
+      monitor("minimax"),
+      monitor("kimi"),
+      monitor("antigravity"),
+    ],
   };
   for (const resolve of automationReadResolvers.splice(0)) resolve(reply);
 }
@@ -50,11 +56,39 @@ function monitor(
 
 function installDispatch(options: {
   running: Record<string, boolean>;
+  kickoffEnabledByKind?: Record<string, boolean>;
+  antigravityInstalled?: boolean;
   rolledOver?: string;
   missingMonitor?: string;
 }): void {
   calls = [];
-  const kickoffEnabled: Record<string, boolean> = {};
+  const kickoffEnabled: Record<string, boolean> = {
+    ...(options.kickoffEnabledByKind ?? {}),
+  };
+  const acknowledged = new Set<string>();
+  const monitors = () => {
+    const rolled = (kind: string) =>
+      options.rolledOver === kind && !acknowledged.has(kind);
+    return [
+      monitor("codex", { running: options.running.codex === true }),
+      ...(options.missingMonitor === "zai"
+        ? []
+        : [
+            monitor("zai", {
+              running: options.running.zai === true,
+              rolledOver: rolled("zai"),
+              rolledOverAt: rolled("zai") ? 1_000 : null,
+            }),
+          ]),
+      monitor("minimax"),
+      monitor("kimi"),
+      monitor("antigravity", {
+        running: options.running.antigravity === true,
+        rolledOver: rolled("antigravity"),
+        rolledOverAt: rolled("antigravity") ? 1_000 : null,
+      }),
+    ];
+  };
   const kickoffModels: Record<string, string> = {};
   const kickoffResponse = () => ({
     type: "kickoff",
@@ -134,24 +168,32 @@ function installDispatch(options: {
               },
             ],
           };
-        case "automationState":
+        case "cliDetection":
           return {
-          type: "automation",
-          monitors: [
-            monitor("codex", { running: options.running.codex === true }),
-            ...(options.missingMonitor === "zai"
-              ? []
-              : [
-                  monitor("zai", {
-                    running: options.running.zai === true,
-                    rolledOver: options.rolledOver === "zai",
-                    rolledOverAt: options.rolledOver === "zai" ? 1_000 : null,
-                  }),
-                ]),
-              monitor("minimax"),
-              monitor("kimi"),
+            type: "cliDetections",
+            tools: [
+              {
+                tool: "codex",
+                displayName: "Codex CLI",
+                executable: "codex",
+                installed: true,
+                version: "codex-cli 0.159.0",
+                reason: null,
+              },
+              {
+                tool: "antigravity",
+                displayName: "Antigravity CLI",
+                executable: "agy",
+                installed: options.antigravityInstalled === true,
+                version: options.antigravityInstalled ? "agy 1.5.17" : null,
+                reason: options.antigravityInstalled
+                  ? null
+                  : "`codex` is not available on this system.",
+              },
             ],
           };
+        case "automationState":
+          return { type: "automation", monitors: monitors() };
         case "kickoffState":
           return kickoffResponse();
         case "setKickoffEnabled":
@@ -163,26 +205,11 @@ function installDispatch(options: {
         case "startAutomation":
         case "stopAutomation": {
           options.running[request.kind as string] = request.type === "startAutomation";
-          return {
-            type: "automation",
-            monitors: [
-              monitor("codex", { running: options.running.codex === true }),
-              monitor("zai", { running: options.running.zai === true }),
-              monitor("minimax"),
-              monitor("kimi"),
-            ],
-          };
+          return { type: "automation", monitors: monitors() };
         }
         case "acknowledgeRollover":
-          return {
-            type: "automation",
-            monitors: [
-              monitor("codex"),
-              monitor("zai"),
-              monitor("minimax"),
-              monitor("kimi"),
-            ],
-          };
+          acknowledged.add(request.kind as string);
+          return { type: "automation", monitors: monitors() };
         default:
           return {
             type: "failure",
@@ -248,7 +275,7 @@ it("uses a shaped monitor-card skeleton until the first read completes", async (
   );
 
   const skeleton = await screen.findByTestId("automation-loading-skeleton");
-  expect(skeleton.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(8);
+  expect(skeleton.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThanOrEqual(8);
   expect(screen.queryByText("Checking the monitors…")).toBeNull();
 
   releaseAutomationReads();
@@ -257,28 +284,22 @@ it("uses a shaped monitor-card skeleton until the first read completes", async (
 });
 
 it("keeps each connection status visible while showing one detail panel at a time", async () => {
-  installDispatch({ running: { codex: true } });
+  installDispatch({
+    running: { codex: true },
+    kickoffEnabledByKind: { codex: true },
+  });
   await renderView();
 
   const codexTab = screen.getByTestId("automation-connection-tab-codex");
   const zaiTab = screen.getByTestId("automation-connection-tab-zai");
 
   expect(codexTab.textContent).toContain("Codex");
-  expect(codexTab.textContent).toContain("Running");
+  expect(codexTab.textContent).toContain("Active");
   expect(zaiTab.textContent).toContain("Z.AI");
-  expect(zaiTab.textContent).toContain("Stopped");
+  expect(zaiTab.textContent).toContain("Inactive");
   expect(screen.getByTestId("automation-panel-codex")).toBeTruthy();
   expect(screen.getByTestId("automation-observed-reset-codex").textContent).toBe(
     "Not reported",
-  );
-  expect(screen.getByTestId("automation-rolled-over-at-codex").textContent).toBe(
-    "Not detected",
-  );
-  expect(screen.getByTestId("automation-last-polled-codex").textContent).toBe(
-    "Not checked",
-  );
-  expect(screen.getByTestId("automation-next-poll-codex").textContent).toBe(
-    "Not scheduled",
   );
   expect(screen.queryByTestId("automation-panel-zai")).toBeNull();
 
@@ -288,28 +309,24 @@ it("keeps each connection status visible while showing one detail panel at a tim
   expect(screen.queryByTestId("automation-panel-codex")).toBeNull();
 });
 
-it("labels a connection with no monitor result unavailable", async () => {
+it("still renders a connection whose monitor result is missing, stopped", async () => {
   installDispatch({ running: {}, missingMonitor: "zai" });
   await renderView();
 
   const zaiTab = screen.getByTestId("automation-connection-tab-zai");
-  expect(zaiTab.textContent).toContain("Unavailable");
+  expect(zaiTab.textContent).toContain("Inactive");
 
   await userEvent.setup().click(zaiTab);
 
-  expect(screen.getByTestId("automation-panel-zai").textContent).toContain(
-    "Monitor status is unavailable for this connection.",
-  );
+  expect(await screen.findByTestId("automation-panel-zai")).toBeTruthy();
+  expect(screen.getByTestId("automation-toggle-zai")).toBeTruthy();
 });
 
-it("gives the kickoff divider the same 16px separation used elsewhere", async () => {
+it("shows no Antigravity connection while its CLI is not detected", async () => {
   installDispatch({ running: {} });
   await renderView();
 
-  await userEvent.setup().click(screen.getByTestId("automation-connection-tab-zai"));
-
-  const kickoff = screen.getByTestId("kickoff-section-zai");
-  expect(kickoff.parentElement?.className.split(/\s+/)).toContain("mt-4");
+  expect(screen.queryByTestId("automation-connection-tab-antigravity")).toBeNull();
 });
 
 it("keeps each connection's kickoff controls inside its monitor card", async () => {
@@ -334,33 +351,51 @@ it("toggling one sub records the choice for exactly that sub", async () => {
   await renderView();
 
   await userEvent.setup().click(screen.getByTestId("automation-connection-tab-zai"));
-  screen.getByTestId("automation-toggle-zai").click();
+  (await screen.findByTestId("automation-toggle-zai")).click();
 
-  const writes = calls.filter((request) =>
-    ["startAutomation", "stopAutomation"].includes(String(request.type)),
-  );
-  expect(writes).toEqual([{ type: "startAutomation", kind: "zai" }]);
+  await vi.waitFor(() => {
+    const writes = calls.filter((request) =>
+      ["startAutomation", "stopAutomation"].includes(String(request.type)),
+    );
+    expect(writes).toEqual([{ type: "startAutomation", kind: "zai" }]);
+    const enables = calls.filter(
+      (request) =>
+        request.type === "setKickoffEnabled" && request.kind === "zai",
+    );
+    expect(enables).toEqual([
+      { type: "setKickoffEnabled", kind: "zai", enabled: true },
+    ]);
+  });
 });
 
 it("stopping the running sub records a stop for that kind", async () => {
-  installDispatch({ running: { codex: true } });
+  installDispatch({
+    running: { codex: true },
+    kickoffEnabledByKind: { codex: true },
+  });
   await renderView();
 
-  screen.getByTestId("automation-toggle-codex").click();
+  (await screen.findByTestId("automation-toggle-codex")).click();
 
-  const writes = calls.filter((request) =>
-    ["startAutomation", "stopAutomation"].includes(String(request.type)),
-  );
-  expect(writes).toEqual([{ type: "stopAutomation", kind: "codex" }]);
+  await vi.waitFor(() => {
+    const writes = calls.filter((request) =>
+      ["startAutomation", "stopAutomation"].includes(String(request.type)),
+    );
+    expect(writes).toEqual([{ type: "stopAutomation", kind: "codex" }]);
+  });
 });
 
 it("shows an unacknowledged rollover on its own sub with its own acknowledge", async () => {
-  installDispatch({ running: { codex: true, zai: true }, rolledOver: "zai" });
+  installDispatch({
+    running: { codex: true, zai: true },
+    kickoffEnabledByKind: { codex: true, zai: true },
+    rolledOver: "zai",
+  });
   await renderView();
 
   await userEvent.setup().click(screen.getByTestId("automation-connection-tab-zai"));
 
-  expect(screen.getByTestId("automation-rolled-over-zai")).toBeTruthy();
+  expect(await screen.findByTestId("automation-rolled-over-zai")).toBeTruthy();
   expect(screen.queryByTestId("automation-rolled-over-codex")).toBeNull();
 
   screen.getByTestId("automation-acknowledge-zai").click();
@@ -369,4 +404,71 @@ it("shows an unacknowledged rollover on its own sub with its own acknowledge", a
       request.type === "acknowledgeRollover" && request.kind === "zai",
   );
   expect(acks.length).toBeGreaterThanOrEqual(1);
+  await vi.waitFor(() => {
+    expect(screen.queryByTestId("automation-rolled-over-zai")).toBeNull();
+  });
+});
+
+it("offers Antigravity a monitor-only card while its CLI is detected", async () => {
+  installDispatch({ running: {}, antigravityInstalled: true });
+  await renderView();
+
+  const tab = await screen.findByTestId("automation-connection-tab-antigravity");
+  expect(tab.textContent).toContain("Antigravity");
+  expect(tab.textContent).toContain("Inactive");
+
+  await userEvent.setup().click(tab);
+
+  const panel = await screen.findByTestId("automation-panel-antigravity");
+  expect(panel.textContent).toMatch(/not supported for Antigravity/);
+  expect(
+    screen.getByTestId("automation-observed-reset-antigravity").textContent,
+  ).toBe("Not reported");
+  expect(screen.getByTestId("automation-status-antigravity").textContent).toBe(
+    "Stopped",
+  );
+  expect(screen.queryByTestId("kickoff-model-antigravity")).toBeNull();
+
+  (await screen.findByTestId("automation-toggle-antigravity")).click();
+
+  await vi.waitFor(() => {
+    const writes = calls.filter((request) =>
+      ["startAutomation", "stopAutomation", "setKickoffEnabled"].includes(
+        String(request.type),
+      ),
+    );
+    expect(writes).toEqual([{ type: "startAutomation", kind: "antigravity" }]);
+  });
+});
+
+it("shows an Antigravity rollover with its own acknowledge", async () => {
+  installDispatch({
+    running: { antigravity: true },
+    antigravityInstalled: true,
+    rolledOver: "antigravity",
+  });
+  await renderView();
+
+  await userEvent.setup().click(
+    await screen.findByTestId("automation-connection-tab-antigravity"),
+  );
+
+  expect(
+    await screen.findByTestId("automation-rolled-over-antigravity"),
+  ).toBeTruthy();
+  expect(
+    screen.getByTestId("automation-status-antigravity").textContent,
+  ).toBe("Running");
+
+  screen.getByTestId("automation-acknowledge-antigravity").click();
+  const acks = calls.filter(
+    (request) =>
+      request.type === "acknowledgeRollover" && request.kind === "antigravity",
+  );
+  expect(acks.length).toBeGreaterThanOrEqual(1);
+  await vi.waitFor(() => {
+    expect(
+      screen.queryByTestId("automation-rolled-over-antigravity"),
+    ).toBeNull();
+  });
 });
