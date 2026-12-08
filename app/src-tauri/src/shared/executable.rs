@@ -118,16 +118,35 @@ pub fn resolve_preferring_major(
 }
 
 fn probe_version_major(candidate: &ResolvedExecutable) -> Option<u32> {
-    let output = candidate
+    use std::io::Read;
+
+    let mut child = candidate
         .command()
         .arg("--version")
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    if !output.status.success() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
         return None;
     }
-    major_of_version_output(&String::from_utf8_lossy(&output.stdout))
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    major_of_version_output(&text)
 }
 
 /// The first index reporting at least `minimum_major`, else the first

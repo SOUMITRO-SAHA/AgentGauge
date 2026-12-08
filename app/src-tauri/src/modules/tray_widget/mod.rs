@@ -6,6 +6,8 @@
 //! formatting is pure and shared by both surfaces; the tray itself is
 //! created and refreshed on Windows only.
 
+#![cfg(any(windows, test))]
+
 use std::sync::Arc;
 
 use crate::modules::providers::ProviderRegistry;

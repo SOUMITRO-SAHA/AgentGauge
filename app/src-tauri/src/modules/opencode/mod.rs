@@ -151,8 +151,12 @@ impl OpenCodeCatalog {
     where
         T: FnMut(&[&str]) -> Result<String, Error>,
     {
-        let listing = read_listing_with_retry(&mut fetch, pause, &v2_listing_args())
-            .or_else(|_| read_listing_with_retry(&mut fetch, pause, &listing_args()));
+        let listing = match read_listing_with_retry(&mut fetch, pause, &v2_listing_args()) {
+            Ok(listing) if !listing.data.is_empty() => Ok(listing),
+            Ok(empty) => read_listing_with_retry(&mut fetch, pause, &listing_args())
+                .or(Ok::<_, Error>(empty)),
+            Err(_) => read_listing_with_retry(&mut fetch, pause, &listing_args()),
+        };
         match listing {
             Ok(listing) => {
                 let entries: Vec<ExportEntry> = fetch(&["auth", "export"])
@@ -353,19 +357,32 @@ fn read_auth_entries(path: Option<&std::path::Path>) -> Vec<ExportEntry> {
 /// same file under the home directory. Mirrors the session database path
 /// resolution in `db`.
 fn default_auth_path() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
     {
-        return Some(data_home.join("opencode").join("auth.json"));
+        candidates.push(data_home.join("opencode").join("auth.json"));
     }
-    let home = crate::shared::app_support::home_directory()?;
-    Some(
-        home.join(".local")
-            .join("share")
-            .join("opencode")
-            .join("auth.json"),
-    )
+    if let Some(home) = crate::shared::app_support::home_directory() {
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json"),
+        );
+        #[cfg(target_os = "macos")]
+        candidates.push(
+            home.join("Library/Application Support")
+                .join("opencode")
+                .join("auth.json"),
+        );
+    }
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
 }
 
 /// The CLI arguments for the provider listing, with the home directory
@@ -771,7 +788,8 @@ mod tests {
             Duration::ZERO,
         )
         .expect("reads");
-        assert_eq!(calls, EMPTY_LIST_RETRIES + 1);
+        // Both shapes settle empty after their own bounded retries.
+        assert_eq!(calls, 2 * (EMPTY_LIST_RETRIES + 1));
         assert!(catalog.subscriptions().is_empty());
     }
 
@@ -792,6 +810,28 @@ mod tests {
         "minimax-coding-plan": {"type": "api", "key": "k2"},
         "oauth-plan": {"type": "oauth", "refresh": "r"}
     }"#;
+
+    #[test]
+    fn an_empty_v2_listing_falls_through_to_the_v1_route() {
+        let catalog = OpenCodeCatalog::read_with_retry_pause(
+            |args| {
+                if args.get(1) == Some(&"provider.list") {
+                    return Ok(r#"{"data":[]}"#.to_string());
+                }
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Ok("[]".to_string())
+                }
+            },
+            Duration::ZERO,
+        )
+        .expect("reads");
+        assert!(catalog
+            .subscriptions()
+            .iter()
+            .any(|sub| sub.provider_id == "zai-coding-plan"));
+    }
 
     #[test]
     fn a_missing_api_command_falls_back_to_models_and_the_auth_store() {

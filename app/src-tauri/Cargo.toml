@@ -27,7 +27,7 @@ testkit = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # The app's only HTTP client: the plugin's vetted reqwest stack, used for the
 # coding-plan usage endpoints. No hand-rolled transport anywhere.
@@ -60,6 +60,11 @@ tauri-plugin-process = "2"
 # graph via `tauri` at these exact versions, so no new crate is compiled; they
 # are named directly only because Rust requires a direct declaration to `use`.
 # `default-features = false` keeps each one to the single type we call.
+# The tray widget is Windows-only; macOS keeps WidgetKit and Linux has no
+# tray surface, so the tray crates are not compiled into those builds.
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
