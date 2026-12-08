@@ -153,8 +153,10 @@ impl OpenCodeCatalog {
     {
         let listing = match read_listing_with_retry(&mut fetch, pause, &v2_listing_args()) {
             Ok(listing) if !listing.data.is_empty() => Ok(listing),
-            Ok(empty) => read_listing_with_retry(&mut fetch, pause, &listing_args())
-                .or(Ok::<_, Error>(empty)),
+            Ok(empty) => {
+                read_listing_with_retry(&mut fetch, pause, &listing_args())
+                    .or(Ok::<_, Error>(empty))
+            }
             Err(_) => read_listing_with_retry(&mut fetch, pause, &listing_args()),
         };
         match listing {
