@@ -112,10 +112,7 @@ pub fn resolve_preferring_major(
     if candidates.len() <= 1 {
         return candidates.into_iter().next();
     }
-    let majors: Vec<Option<u32>> = candidates
-        .iter()
-        .map(probe_version_major)
-        .collect();
+    let majors: Vec<Option<u32>> = candidates.iter().map(probe_version_major).collect();
     let index = preferred_index(&majors, minimum_major);
     candidates.into_iter().nth(index)
 }
