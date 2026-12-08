@@ -1101,7 +1101,7 @@ mod bridge {
         )
     }
 
-    fn symbol<'a>(handle: &'a Handle, name: &str) -> Option<*mut c_void> {
+    fn symbol(handle: &Handle, name: &str) -> Option<*mut c_void> {
         let name = CString::new(name).ok()?;
         let symbol = unsafe { dlsym(handle.0, name.as_ptr()) };
         if symbol.is_null() {

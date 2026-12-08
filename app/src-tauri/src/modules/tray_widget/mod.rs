@@ -8,8 +8,10 @@
 
 #![cfg(any(windows, test))]
 
+#[cfg(windows)]
 use std::sync::Arc;
 
+#[cfg(windows)]
 use crate::modules::providers::ProviderRegistry;
 use crate::shared::domain::{Freshness, UsageSnapshot, UsageWindow};
 
@@ -111,6 +113,7 @@ pub fn tooltip_text(snapshots: &[UsageSnapshot]) -> String {
 
 /// Reads every provider once, converting failures to explicit unavailable
 /// snapshots so a missing CLI degrades to a labelled line, not a gap.
+#[cfg(windows)]
 pub fn read_snapshots(registry: &ProviderRegistry) -> Vec<UsageSnapshot> {
     registry
         .kinds()

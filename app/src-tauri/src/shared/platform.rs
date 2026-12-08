@@ -74,6 +74,7 @@ pub fn windows_version() -> Option<String> {
 }
 
 /// Extracts the version inside `[Version …]` from a `ver` banner.
+#[cfg(any(target_os = "windows", test))]
 pub fn parse_windows_version(banner: &str) -> Option<String> {
     let start = banner.find("[Version ")? + "[Version ".len();
     let end = banner[start..].find(']')? + start;
