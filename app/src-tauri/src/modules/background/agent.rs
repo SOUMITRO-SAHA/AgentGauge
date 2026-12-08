@@ -1,8 +1,17 @@
-//! The single macOS background registration for widget reads and opted-in automation.
+//! The single background registration for widget reads and opted-in automation.
+//!
+//! macOS registers a LaunchAgent with launchd; Windows registers a Task
+//! Scheduler task that starts at logon. Both run this same binary headless
+//! with the `background-service` argument, and both are skipped for the
+//! sandboxed e2e binary, which must never register a real login item.
 
+#[cfg(target_os = "macos")]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use crate::shared::error::{Error, ErrorKind};
@@ -12,25 +21,33 @@ pub const AGENT_LABEL: &str = "com.soumitrasaha.agentgauge.widgetdev.background"
 #[cfg(not(debug_assertions))]
 pub const AGENT_LABEL: &str = "com.soumitrasaha.agentgauge.background";
 
-#[cfg(debug_assertions)]
+#[cfg(all(target_os = "macos", debug_assertions))]
 const PREVIOUS_KICKOFF_LABEL: &str = "com.soumitrasaha.agentgauge.widgetdev.kickoff";
-#[cfg(not(debug_assertions))]
+#[cfg(all(target_os = "macos", not(debug_assertions)))]
 const PREVIOUS_KICKOFF_LABEL: &str = "com.soumitrasaha.agentgauge.kickoff";
 
-#[cfg(debug_assertions)]
+#[cfg(all(target_os = "macos", debug_assertions))]
 const PREVIOUS_REFRESH_LABEL: &str = "com.soumitrasaha.agentgauge.widgetdev.refresh";
-#[cfg(not(debug_assertions))]
+#[cfg(all(target_os = "macos", not(debug_assertions)))]
 const PREVIOUS_REFRESH_LABEL: &str = "com.soumitrasaha.agentgauge.refresh";
 
+#[cfg(all(windows, debug_assertions))]
+pub const TASK_NAME: &str = "AgentGaugeBackgroundDev";
+#[cfg(all(windows, not(debug_assertions)))]
+pub const TASK_NAME: &str = "AgentGaugeBackground";
+
+#[cfg(target_os = "macos")]
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    crate::shared::app_support::home_directory()
 }
 
+#[cfg(target_os = "macos")]
 fn plist(home: &Path, label: &str) -> PathBuf {
     home.join("Library/LaunchAgents")
         .join(format!("{label}.plist"))
 }
 
+#[cfg(target_os = "macos")]
 fn uid() -> Result<String, Error> {
     let output = Command::new("id").arg("-u").output().map_err(|error| {
         Error::storage(format!("Could not determine the current user: {error}"))
@@ -38,6 +55,7 @@ fn uid() -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(target_os = "macos")]
 fn launchctl(args: &[&str]) -> Result<String, Error> {
     let output = Command::new("launchctl")
         .args(args)
@@ -66,6 +84,7 @@ fn escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[allow(dead_code)]
 pub fn plist_xml(executable: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
@@ -82,16 +101,64 @@ pub fn plist_xml(executable: &str) -> String {
     )
 }
 
+/// Whether the platform has an external background service to own the
+/// automation polling instead of the GUI process.
+///
+/// macOS always delegates, as it always has: registration is attempted at
+/// startup and a bundled install gets its LaunchAgent. Windows delegates
+/// only once its logon task is actually registered; if Task Scheduler
+/// refused, the GUI polls in-process rather than leaving enabled monitors
+/// permanently silent. Other platforms poll in-process.
+pub fn external_service_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        is_installed()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
 pub fn is_installed() -> bool {
-    cfg!(target_os = "macos") && home().is_some_and(|home| plist(&home, AGENT_LABEL).is_file())
+    #[cfg(target_os = "macos")]
+    {
+        home().is_some_and(|home| plist(&home, AGENT_LABEL).is_file())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        run_schtasks(&["/Query", "/TN", TASK_NAME]).is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
 }
 
 pub fn install(executable: &Path) -> Result<(), Error> {
-    if !cfg!(target_os = "macos") {
-        return Err(Error::invalid_request(
-            "The background service is available on macOS only.",
-        ));
+    #[cfg(target_os = "macos")]
+    {
+        install_macos(executable)
     }
+    #[cfg(target_os = "windows")]
+    {
+        install_windows(executable)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = executable;
+        Err(Error::invalid_request(
+            "The background service is not available on this platform.",
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos(executable: &Path) -> Result<(), Error> {
     #[cfg(debug_assertions)]
     if std::env::var_os("AGENTGAUGE_DATA_DIR").is_some() {
         return Ok(());
@@ -168,6 +235,133 @@ pub fn install(executable: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn run_schtasks(args: &[&str]) -> Result<String, Error> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new("schtasks.exe")
+        .args(args)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| Error::storage(format!("Could not contact Task Scheduler: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            ErrorKind::ProviderError,
+            format!(
+                "schtasks {} failed: {}",
+                args.first().unwrap_or(&""),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(windows)]
+fn task_runs_executable(executable: &Path) -> bool {
+    let Ok(listing) = run_schtasks(&["/Query", "/TN", TASK_NAME, "/V", "/FO", "LIST"]) else {
+        return false;
+    };
+    let needle = executable.to_string_lossy().to_lowercase();
+    listing.to_lowercase().contains(&needle)
+}
+
+/// The PowerShell script that registers the logon task.
+///
+/// `schtasks.exe /Create /SC ONLOGON` demands elevation on current Windows
+/// builds, which an ordinary first launch cannot assume; the
+/// `Register-ScheduledTask` cmdlet creates the same task unelevated. The
+/// trigger needs an explicit `-User` — without one the registration is
+/// denied — and the execution-time limit must be zeroed, or the default
+/// three-day limit would eventually kill the resident service.
+#[cfg(windows)]
+pub fn registration_script(executable: &Path) -> String {
+    let exe = executable.to_string_lossy().replace('\'', "''");
+    format!(
+        "$action = New-ScheduledTaskAction -Execute '{exe}' -Argument 'background-service'; \
+         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
+         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries \
+         -DontStopIfGoingOnBatteries -StartWhenAvailable \
+         -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 \
+         -RestartInterval (New-TimeSpan -Minutes 1); \
+         Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action \
+         -Trigger $trigger -Settings $settings -Force | Out-Null"
+    )
+}
+
+#[cfg(windows)]
+fn register_task(executable: &Path) -> Result<(), Error> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = registration_script(executable);
+    let encoded = encode_utf16le_base64(&script);
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| Error::storage(format!("Could not contact Task Scheduler: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            ErrorKind::ProviderError,
+            format!(
+                "Register-ScheduledTask failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn encode_utf16le_base64(text: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let combined = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        encoded.push(ALPHABET[(combined >> 18) as usize & 63] as char);
+        encoded.push(ALPHABET[(combined >> 12) as usize & 63] as char);
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[(combined >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[combined as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    encoded
+}
+
+#[cfg(windows)]
+fn install_windows(executable: &Path) -> Result<(), Error> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("AGENTGAUGE_DATA_DIR").is_some() {
+        return Ok(());
+    }
+    let already_installed = is_installed();
+    let current = already_installed && task_runs_executable(executable);
+    if already_installed && !current {
+        let _ = run_schtasks(&["/End", "/TN", TASK_NAME]);
+    }
+    if !current {
+        register_task(executable)?;
+    }
+    let _ = run_schtasks(&["/Run", "/TN", TASK_NAME]);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +376,16 @@ mod tests {
         assert!(!xml.contains("WatchPaths"));
         assert!(!xml.contains("kickoff-worker"));
         assert!(!xml.contains("widget-refresh-worker"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_registration_script_names_the_task_trigger_and_service_mode() {
+        let script = registration_script(Path::new(r"C:\Program Files\AgentGauge\agentgauge.exe"));
+        assert!(script.contains("Register-ScheduledTask"));
+        assert!(script.contains("-AtLogOn -User $env:USERNAME"));
+        assert!(script.contains(r"New-ScheduledTaskAction -Execute 'C:\Program Files\AgentGauge\agentgauge.exe' -Argument 'background-service'"));
+        assert!(script.contains(&format!("-TaskName '{TASK_NAME}'")));
+        assert!(script.contains("-ExecutionTimeLimit ([TimeSpan]::Zero)"));
     }
 }

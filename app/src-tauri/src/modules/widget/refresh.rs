@@ -43,7 +43,7 @@ fn directory() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("AGENTGAUGE_DATA_DIR") {
         return Some(PathBuf::from(dir));
     }
-    let home = std::env::var_os("HOME")?;
+    let home = crate::shared::app_support::home_directory()?.into_os_string();
     Some(crate::shared::app_support::app_support_dir(&home))
 }
 

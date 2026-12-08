@@ -68,9 +68,7 @@ fn data_roots_on_removable_volume() -> Vec<PathBuf> {
 }
 
 fn data_roots() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let home = crate::shared::app_support::home_directory();
     let codex_override = std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -169,6 +167,7 @@ mod tests {
         assert!(!s.read_consent());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_path_under_volumes_is_removable() {
         assert!(is_on_removable_volume(Path::new(
@@ -176,11 +175,13 @@ mod tests {
         )));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_home_path_is_not_removable() {
         assert!(!is_on_removable_volume(Path::new("/Users/testuser/.codex")));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_root_path_is_not_removable() {
         assert!(!is_on_removable_volume(Path::new("/tmp/test")));

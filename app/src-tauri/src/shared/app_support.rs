@@ -6,17 +6,79 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const APP_SUPPORT_RELATIVE_DIR: &str = "Library/Application Support/AgentGauge";
-pub const PREVIOUS_APP_SUPPORT_RELATIVE_DIR: &str = "Library/Application Support/AI Sub Stats";
-
 static MIGRATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// The user's home directory, or `None` when the platform exposes none.
+///
+/// `HOME` is the Unix answer; a Windows GUI process inherits `USERPROFILE`
+/// instead and usually has no `HOME` at all, so both names are read, in that
+/// order. Only an absolute, non-empty value counts — a relative or empty
+/// home would scatter stores under whatever directory the app launched from.
+pub fn home_directory() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The platform's application-data root for a given home directory.
+///
+/// macOS keeps the historical `Library/Application Support/AgentGauge`
+/// location every existing install and the widget extension already use.
+/// Windows uses the roaming profile (`%APPDATA%\AgentGauge`, derived from
+/// `USERPROFILE` when `APPDATA` itself is unset). Linux and other Unix
+/// systems follow the XDG data home.
+pub fn app_support_base(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_roaming_dir(home)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_roaming_dir(home: &Path) -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+}
+
+pub fn app_support_dir_from_home(home: &Path) -> PathBuf {
+    app_support_base(home).join("AgentGauge")
+}
+
+pub fn previous_app_support_dir_from_home(home: &Path) -> PathBuf {
+    app_support_base(home).join("AI Sub Stats")
+}
+
+/// The bundle identifier, also the name of the Tauri app-data directory.
+pub const APP_IDENTIFIER: &str = "com.soumitrasaha.agentgauge";
+
+/// The Tauri `app_data_dir` for this build, composed from a home directory:
+/// the platform data base plus the bundle identifier. This is where the GUI
+/// keeps its database, so the headless workers compose the same path rather
+/// than asking a Tauri runtime that does not exist in their process.
+pub fn app_data_dir_from_home(home: &Path) -> PathBuf {
+    app_support_base(home).join(APP_IDENTIFIER)
+}
+
 pub fn app_support_dir(home: &OsString) -> PathBuf {
-    PathBuf::from(home).join(APP_SUPPORT_RELATIVE_DIR)
+    app_support_dir_from_home(Path::new(home))
 }
 
 pub fn previous_app_support_dir(home: &OsString) -> PathBuf {
-    PathBuf::from(home).join(PREVIOUS_APP_SUPPORT_RELATIVE_DIR)
+    previous_app_support_dir_from_home(Path::new(home))
 }
 
 pub fn migrate_file(previous: &Path, current: &Path) -> io::Result<()> {
@@ -84,11 +146,16 @@ mod tests {
 
     #[test]
     fn active_directory_uses_the_product_name() {
-        let home = OsString::from("/Users/dev");
+        let home = PathBuf::from("/Users/dev");
+        let dir = app_support_dir_from_home(&home);
+        assert_eq!(dir.file_name().expect("file name"), "AgentGauge");
+        #[cfg(target_os = "macos")]
         assert_eq!(
-            app_support_dir(&home),
+            dir,
             PathBuf::from("/Users/dev/Library/Application Support/AgentGauge")
         );
+        #[cfg(target_os = "windows")]
+        assert!(dir.ends_with("AgentGauge"));
     }
 
     #[test]

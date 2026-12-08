@@ -91,14 +91,12 @@ pub const SNAPSHOT_FILE_NAME: &str = "widget-snapshot.json";
 static SNAPSHOT_PUBLISH_LOCK: Mutex<()> = Mutex::new(());
 static SNAPSHOT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct SnapshotPublishFileLock(fs::File);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl SnapshotPublishFileLock {
     fn acquire(snapshot_path: &std::path::Path) -> Result<Self, Error> {
-        use std::os::fd::AsRawFd;
-
         let lock_path = snapshot_path.with_extension("lock");
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
@@ -113,30 +111,108 @@ impl SnapshotPublishFileLock {
             .map_err(|error| {
                 Error::storage(format!("could not open widget publish lock: {error}"))
             })?;
-        // SAFETY: The descriptor stays owned by this guard until its Drop unlocks it.
-        if unsafe { flock(file.as_raw_fd(), 2) } != 0 {
-            return Err(Error::storage(format!(
-                "could not lock widget snapshot: {}",
-                std::io::Error::last_os_error()
-            )));
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+
+            // SAFETY: The descriptor stays owned by this guard until its Drop unlocks it.
+            if unsafe { flock(file.as_raw_fd(), 2) } != 0 {
+                return Err(Error::storage(format!(
+                    "could not lock widget snapshot: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+
+            let mut overlapped = WindowsOverlapped::zeroed();
+            // SAFETY: The handle stays owned by this guard until Drop
+            // unlocks it; the overlapped block outlives the call and the
+            // lock covers the file's first byte, which is never written.
+            let locked =
+                unsafe { LockFileEx(file.as_raw_handle(), 2, 0, 1, 0, &raw mut overlapped) };
+            if locked == 0 {
+                return Err(Error::storage(format!(
+                    "could not lock widget snapshot: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
         }
         Ok(Self(file))
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for SnapshotPublishFileLock {
     fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
 
-        // SAFETY: This guard owns the still-open descriptor and unlocks it once.
-        let _ = unsafe { flock(self.0.as_raw_fd(), 8) };
+            // SAFETY: This guard owns the still-open descriptor and unlocks it once.
+            let _ = unsafe { flock(self.0.as_raw_fd(), 8) };
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+
+            let mut overlapped = WindowsOverlapped::zeroed();
+            // SAFETY: This guard took the lock in `acquire` on this same
+            // handle and unlocks that one byte exactly once here.
+            unsafe {
+                UnlockFileEx(self.0.as_raw_handle(), 0, 1, 0, &raw mut overlapped);
+            }
+        }
     }
 }
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowsOverlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    event: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+impl WindowsOverlapped {
+    fn zeroed() -> Self {
+        Self {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: std::ptr::null_mut(),
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn LockFileEx(
+        handle: std::os::windows::io::RawHandle,
+        flags: u32,
+        reserved: u32,
+        byte_count_low: u32,
+        byte_count_high: u32,
+        overlapped: *mut WindowsOverlapped,
+    ) -> i32;
+    fn UnlockFileEx(
+        handle: std::os::windows::io::RawHandle,
+        reserved: u32,
+        byte_count_low: u32,
+        byte_count_high: u32,
+        overlapped: *mut WindowsOverlapped,
+    ) -> i32;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,18 +425,19 @@ pub struct SnapshotStore {
 }
 
 impl SnapshotStore {
-    /// Resolves the store from `$HOME`.
+    /// Resolves the store from the platform home directory.
     ///
-    /// `None` when `HOME` is unset, which is the honest answer: without a home
-    /// directory there is nowhere the widget could read from either.
+    /// `None` when no home directory is exposed, which is the honest answer:
+    /// without a home directory there is nowhere the widget could read from
+    /// either.
     pub fn from_env() -> Option<Self> {
-        let home = std::env::var_os("HOME")?;
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("AGENTGAUGE_DATA_DIR") {
             return Some(Self {
                 path: PathBuf::from(dir).join("widget-snapshot-dev.json"),
             });
         }
+        let home = crate::shared::app_support::home_directory()?.into_os_string();
         let filename = if cfg!(debug_assertions) {
             "widget-snapshot-dev.json"
         } else {
@@ -434,7 +511,7 @@ impl SnapshotStore {
         let _guard = SNAPSHOT_PUBLISH_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let _file_guard = SnapshotPublishFileLock::acquire(&self.path)?;
         let previous = match self.read() {
             Ok(snapshot) => snapshot,
@@ -887,6 +964,7 @@ pub fn extension_is_embedded() -> bool {
         })
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WidgetConfigurationResponse {
@@ -901,6 +979,7 @@ struct WidgetConfiguration {
     kinds: Vec<String>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn decode_widget_configuration(stdout: &[u8], success: bool) -> Option<WidgetConfiguration> {
     if !success {
         return None;
@@ -917,6 +996,7 @@ fn decode_widget_configuration(stdout: &[u8], success: bool) -> Option<WidgetCon
 ///
 /// Must stay in step with `BRIDGE_NAME` in `widget/build-widget.sh` and the
 /// `@_cdecl` symbols in `widget/Sources/WidgetBridge.swift`.
+#[cfg(target_os = "macos")]
 const WIDGET_BRIDGE_NAME: &str = "libWidgetBridge.dylib";
 
 /// `WidgetCenter` must be called from the app's own process: `chronod` accepts

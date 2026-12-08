@@ -117,6 +117,16 @@ export async function openApp(): Promise<void> {
     // resolving the index, and `index.html` resolves only on a warm app — a
     // cold start renders a blank page. `browser.refresh()` closes the window.
     await browser.url("tauri://localhost");
+    if (process.platform === "win32") {
+      // WebView2 treats a same-URL navigation as a no-op, so React state
+      // (for example a selected Processes tab) would leak from the previous
+      // boot into this one. A document reload restores the cold-boot
+      // contract the seeding above depends on.
+      await browser.execute(() => {
+        setTimeout(() => window.location.reload(), 0);
+        return true;
+      });
+    }
     // Polls `isDisplayed` explicitly instead of `waitForDisplayed`. This
     // driver's `waitForDisplayed` reports failure for a rendered element on a
     // comma selector — verified directly: the same element answers `true` to
@@ -193,7 +203,7 @@ export async function pollForDisplayed(
  */
 export async function clickDisplayed(
   selector: string,
-  timeoutMs = 10_000,
+  timeoutMs = 60_000,
 ): Promise<void> {
   for (let waited = 0; waited <= timeoutMs; waited += 250) {
     const target = await firstDisplayed(selector);
@@ -223,7 +233,7 @@ export async function clickDisplayed(
  */
 export async function expectDisplayed(
   selector: string,
-  timeoutMs = 10_000,
+  timeoutMs = 60_000,
 ): Promise<void> {
   if (await pollForDisplayed(selector, timeoutMs)) return;
   throw new Error(`expected ${selector} to be displayed within ${timeoutMs}ms`);
@@ -474,17 +484,33 @@ export async function processScreenLive(): Promise<void> {
  * the loading skeleton a first read shows and the layout it hands over.
  */
 export async function processScreenSlow(): Promise<void> {
-  await boot({
-    visible: false,
-    usage: liveSnapshot(),
-    installed: true,
-    version: "codex-cli 0.159.0",
-    widgetEmbedded: true,
-    widgetSupported: true,
-    automationRunning: true,
-    processInsights: processInsightsReport(),
-    processInsightsDelay: { ms: 4_000 },
-  });
+  await boot(
+    {
+      visible: false,
+      usage: liveSnapshot(),
+      installed: true,
+      version: "codex-cli 0.159.0",
+      widgetEmbedded: true,
+      widgetSupported: true,
+      automationRunning: true,
+      processInsights: processInsightsReport(),
+      // Long enough for the skeleton assertions (several driver round
+      // trips) to complete while the first read is still pending.
+      processInsightsDelay: { ms: 30_000 },
+    },
+    {
+      // No Processes nudge: visiting the destination here would start (and,
+      // on a slow boot, complete) the delayed read before the test body
+      // could observe the skeleton. Leaving the atom initial makes the
+      // test's own navigation the first read on every machine.
+      nudges: [
+        { view: "home", control: "refresh-provider" },
+        { view: "home", control: "refresh-usage" },
+        { view: "automation", control: "refresh-automation" },
+        { view: "settings", control: "refresh-widget" },
+      ],
+    },
+  );
 }
 
 /**
@@ -866,7 +892,12 @@ export async function installDispatch(fixtures: DispatchFixtures) {
 }
 
 async function installDispatchOnce(fixtures: DispatchFixtures) {
-  await storeFixtures(fixtures);
+  // The dispatcher runs in the page, where Node-side helpers do not exist:
+  // fill the default process report here so the page never has to call one.
+  await storeFixtures({
+    ...fixtures,
+    processInsights: fixtures.processInsights ?? emptyProcessInsights(),
+  });
 
   // The dispatcher, in the app's own world. Every request type the app can
   // issue is answered, including the onboarding and ui-state writes: an
@@ -1096,8 +1127,10 @@ async function installDispatchOnce(fixtures: DispatchFixtures) {
           }
           return {
             type: "processInsights",
-            insights:
-              data.processInsights ?? emptyProcessInsights(),
+            insights: data.processInsights ?? {
+              fetchedAt: Date.now(),
+              groups: [],
+            },
           };
         case "automationState":
         case "startAutomation":

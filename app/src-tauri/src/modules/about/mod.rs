@@ -13,7 +13,7 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::shared::error::{Error, ErrorKind};
-use crate::shared::platform::macos_version;
+use crate::shared::platform::os_version;
 
 /// The project's home on GitHub, and the prefix of every repository link.
 pub const REPOSITORY_URL: &str = "https://github.com/SOUMITRO-SAHA/AgentGauge";
@@ -70,7 +70,7 @@ pub struct FundingLink {
 pub fn app_info(app_version: &str) -> AppInfo {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
-    let os_version = macos_version();
+    let os_version = os_version();
     let diagnostics = diagnostics_block(app_version, os, os_version.as_deref(), arch);
     let links = AppLinks {
         repository: REPOSITORY_URL.to_string(),

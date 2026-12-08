@@ -425,7 +425,7 @@ pub fn read_local_usage() -> Option<LocalUsage> {
 fn codex_home() -> Option<PathBuf> {
     codex_home_from(
         std::env::var_os("CODEX_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
+        crate::shared::app_support::home_directory(),
     )
 }
 

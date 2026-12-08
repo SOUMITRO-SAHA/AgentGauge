@@ -760,6 +760,7 @@ fn antigravity_storage(paths: &PathEnv) -> StorageReport {
 /// nodes (`127.0.0.1:49374`, `*:4096`, `[::1]:4096`), and only nodes ending
 /// in a parseable port count — portless forms like `*` alone are skipped.
 /// Unparseable pids are skipped rather than guessed.
+#[cfg(any(not(windows), test))]
 fn parse_lsof_ports(raw: &str) -> Vec<ProcessPort> {
     let mut ports = Vec::new();
     let mut current_pid: Option<u32> = None;
@@ -798,12 +799,49 @@ fn split_node(node: &str) -> Option<(Option<String>, u16)> {
     Some((Some(address.to_owned()), port))
 }
 
+/// Parses Windows `netstat -ano -p TCP` output into pid/port pairs.
+///
+/// Each listening row is `TCP  <local>  <foreign>  LISTENING  <pid>`; the
+/// local endpoint splits exactly like an `lsof` node (`127.0.0.1:4096`,
+/// `[::1]:4096`), so the bound interface is reported the same way on both
+/// platforms. Header lines, non-listening states, and rows for processes
+/// outside `pids` are skipped rather than guessed at.
+#[cfg(windows)]
+fn parse_netstat_ports(raw: &str, pids: &[u32]) -> Vec<ProcessPort> {
+    let mut ports = Vec::new();
+    for line in raw.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("TCP") {
+            continue;
+        }
+        let (Some(local), Some(_foreign), Some(state), Some(pid)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if state != "LISTENING" {
+            continue;
+        }
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if !pids.contains(&pid) {
+            continue;
+        }
+        let Some((address, port)) = split_node(local) else {
+            continue;
+        };
+        ports.push(ProcessPort { pid, port, address });
+    }
+    ports
+}
+
 /// Asks the platform which of these processes are listening on TCP.
 ///
-/// One `lsof` invocation covers every pid. An empty answer is a real
-/// checked result — nothing is listening — so only a failure to run the
-/// tool at all is [`PortScan::Unavailable`], which is what Windows and
-/// lsof-less systems receive.
+/// One platform invocation covers every pid: `lsof` on Unix, `netstat` on
+/// Windows. An empty answer is a real checked result — nothing is
+/// listening — so only a failure to run the tool at all is
+/// [`PortScan::Unavailable`].
 fn scan_ports(pids: &[u32]) -> PortScan {
     if pids.is_empty() {
         return PortScan::Checked {
@@ -811,19 +849,40 @@ fn scan_ports(pids: &[u32]) -> PortScan {
         };
     }
 
-    let mut command = std::process::Command::new("lsof");
-    command.args(["-a", "-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"]);
-    for pid in pids {
-        command.arg("-p").arg(pid.to_string());
-    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
 
-    match command.output() {
-        Ok(output) => PortScan::Checked {
-            listening: parse_lsof_ports(&String::from_utf8_lossy(&output.stdout)),
-        },
-        Err(error) => PortScan::Unavailable {
-            reason: format!("Listening ports could not be inspected: {error}."),
-        },
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = std::process::Command::new("netstat");
+        command
+            .args(["-ano", "-p", "TCP"])
+            .creation_flags(CREATE_NO_WINDOW);
+        match command.output() {
+            Ok(output) => PortScan::Checked {
+                listening: parse_netstat_ports(&String::from_utf8_lossy(&output.stdout), pids),
+            },
+            Err(error) => PortScan::Unavailable {
+                reason: format!("Listening ports could not be inspected: {error}."),
+            },
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = std::process::Command::new("lsof");
+        command.args(["-a", "-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"]);
+        for pid in pids {
+            command.arg("-p").arg(pid.to_string());
+        }
+
+        match command.output() {
+            Ok(output) => PortScan::Checked {
+                listening: parse_lsof_ports(&String::from_utf8_lossy(&output.stdout)),
+            },
+            Err(error) => PortScan::Unavailable {
+                reason: format!("Listening ports could not be inspected: {error}."),
+            },
+        }
     }
 }
 
@@ -1119,9 +1178,7 @@ fn parse_service(text: &str) -> Option<ServiceInfo> {
 
 /// The capability behind the `processInsights` request.
 pub fn read_insights() -> ProcessInsights {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let home = crate::shared::app_support::home_directory();
     let now = crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
 
     let processes = snapshot_processes();
@@ -2071,6 +2128,41 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn netstat_output_parses_into_pid_port_pairs_with_interfaces() {
+        let raw = "\
+Active Connections\n\
+\n\
+  Proto  Local Address          Foreign Address        State           PID\n\
+  TCP    127.0.0.1:49374        0.0.0.0:0              LISTENING       12966\n\
+  TCP    [::1]:4096             [::]:0                 LISTENING       12964\n\
+  TCP    0.0.0.0:4096           0.0.0.0:0              LISTENING       12970\n\
+  TCP    127.0.0.1:49374        127.0.0.1:50000        ESTABLISHED     12966\n\
+  TCP    127.0.0.1:7890         0.0.0.0:0              LISTENING       9999\n";
+        assert_eq!(
+            parse_netstat_ports(raw, &[12966, 12964, 12970]),
+            vec![
+                ProcessPort {
+                    pid: 12966,
+                    port: 49374,
+                    address: Some("127.0.0.1".into()),
+                },
+                ProcessPort {
+                    pid: 12964,
+                    port: 4096,
+                    address: Some("::1".into()),
+                },
+                ProcessPort {
+                    pid: 12970,
+                    port: 4096,
+                    address: Some("0.0.0.0".into()),
+                },
+            ]
+        );
+        assert_eq!(parse_netstat_ports("", &[12966]), Vec::new());
     }
 
     #[test]

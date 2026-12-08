@@ -446,6 +446,9 @@ mod tests {
 
     #[test]
     fn probe_reads_a_version() {
+        if crate::shared::executable::resolve(CODEX_EXECUTABLE, "AGENTGAUGE_CODEX_PATH").is_none() {
+            return;
+        }
         let version = probe(CODEX_EXECUTABLE, "AGENTGAUGE_CODEX_PATH", "Codex CLI")
             .expect("codex is installed in CI");
         assert!(version.starts_with("codex-cli"));

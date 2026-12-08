@@ -42,6 +42,10 @@ import { Progress } from "~/components/ui/progress";
 import * as Ipc from "~/lib/ipc";
 import { cn } from "~/lib/utils";
 
+const IS_MACOS =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
 /** The steps, in the same order the Rust `OnboardingStep` enum declares. */
 const STEPS: ReadonlyArray<{
   readonly id: Ipc.OnboardingStep;
@@ -77,8 +81,9 @@ const STEPS: ReadonlyArray<{
   {
     id: "widget",
     title: "Keep usage in sight",
-    blurb:
-      "Add the AgentGauge widget from the macOS widget gallery to glance at Codex's five-hour and weekly snapshots. You place it; macOS controls refresh timing.",
+    blurb: IS_MACOS
+      ? "Add the AgentGauge widget from the macOS widget gallery to glance at Codex's five-hour and weekly snapshots. You place it; macOS controls refresh timing."
+      : "The desktop widget is a macOS feature, so there is no widget to place on this system. Your five-hour and weekly snapshots live here in the app, refreshed while it runs.",
     Art: WidgetArt,
     demo: "demo-widget",
   },

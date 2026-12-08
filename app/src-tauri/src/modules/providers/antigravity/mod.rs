@@ -180,7 +180,14 @@ mod tests {
             key,
             previous: std::env::var_os(key),
         };
-        std::env::set_var(key, "/nonexistent/antigravity-usage-test/agy");
+        std::env::set_var(
+            key,
+            if cfg!(windows) {
+                r"C:\nonexistent\antigravity-usage-test\agy.exe"
+            } else {
+                "/nonexistent/antigravity-usage-test/agy"
+            },
+        );
         let snapshot = AntigravityProvider::new().read_usage();
         drop(guard);
 
@@ -247,6 +254,62 @@ mod tests {
 
         let snapshot = snapshot.expect("snapshot");
         assert_eq!(snapshot.freshness, crate::shared::domain::Freshness::Live);
+        assert_eq!(snapshot.windows.len(), 4);
+        let gemini_weekly = &snapshot.windows[0];
+        assert_eq!(gemini_weekly.label, "Gemini weekly");
+        assert_eq!(gemini_weekly.remaining_percent, 75);
+        assert_eq!(gemini_weekly.used_percent, 25);
+        assert!(gemini_weekly.resets_at.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_usage_read_parses_the_cli_json_envelope_on_windows() {
+        let _env = crate::shared::executable::test_env_lock();
+        struct OverrideGuard {
+            key: &'static str,
+            previous: Option<std::ffi::OsString>,
+        }
+        impl Drop for OverrideGuard {
+            fn drop(&mut self) {
+                if let Some(value) = self.previous.take() {
+                    std::env::set_var(self.key, value);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
+        }
+
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.temp/antigravity-usage-tests")
+            .join(format!("read-win-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create fixture directory");
+        let reply = directory.join("reply.json");
+        std::fs::write(&reply, usage::test_fixture_reply()).expect("write fixture reply");
+        let path = directory.join("agy.cmd");
+        std::fs::write(
+            &path,
+            format!("@echo off\r\ntype \"{}\"\r\n", reply.to_string_lossy()),
+        )
+        .expect("write fixture executable");
+
+        let key = ANTIGRAVITY_PATH_OVERRIDE;
+        let guard = OverrideGuard {
+            key,
+            previous: std::env::var_os(key),
+        };
+        std::env::set_var(key, &path);
+        let snapshot = AntigravityProvider::new().read_usage();
+        drop(guard);
+        let _ = std::fs::remove_dir_all(directory);
+
+        let snapshot = snapshot.expect("snapshot");
+        assert_eq!(
+            snapshot.freshness,
+            crate::shared::domain::Freshness::Live,
+            "reason: {:?}",
+            snapshot.reason
+        );
         assert_eq!(snapshot.windows.len(), 4);
         let gemini_weekly = &snapshot.windows[0];
         assert_eq!(gemini_weekly.label, "Gemini weekly");

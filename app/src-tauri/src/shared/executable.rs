@@ -11,6 +11,14 @@ pub struct ResolvedExecutable {
     search_path: OsString,
 }
 
+#[cfg(windows)]
+fn hide_console_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 impl ResolvedExecutable {
     pub fn path(&self) -> &Path {
         &self.path
@@ -18,22 +26,46 @@ impl ResolvedExecutable {
 
     pub fn command(&self) -> Command {
         #[cfg(windows)]
+        if self
+            .path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1"))
+        {
+            let mut command = Command::new("powershell.exe");
+            command
+                .arg("-NoProfile")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(&self.path)
+                .env("PATH", &self.search_path);
+            hide_console_window(&mut command);
+            return command;
+        }
+        #[cfg(windows)]
         if self.path.extension().is_some_and(|extension| {
             extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
         }) {
             let command_processor =
                 env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"));
             let mut command = Command::new(command_processor);
+            // The path goes unquoted on purpose: Rust quotes the argument
+            // itself, and cmd strips that quoting. Embedding quotes in the
+            // argument value instead makes Rust escape them to `\"`, which
+            // cmd then treats as literal characters and cannot find the shim.
             command
                 .arg("/D")
                 .arg("/C")
-                .arg(format!("\"{}\"", self.path.display()))
+                .arg(&self.path)
                 .env("PATH", &self.search_path);
+            hide_console_window(&mut command);
             return command;
         }
 
         let mut command = Command::new(&self.path);
         command.env("PATH", &self.search_path);
+        #[cfg(windows)]
+        hide_console_window(&mut command);
         command
     }
 }
@@ -87,10 +119,7 @@ fn current_search_directories() -> Vec<PathBuf> {
 }
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
+    crate::shared::app_support::home_directory()
 }
 
 fn append_path_value(value: Option<OsString>, directories: &mut Vec<PathBuf>) {
@@ -501,16 +530,29 @@ fn executable_names(directory: &Path, executable: &str) -> Vec<PathBuf> {
     let path = Path::new(executable);
     #[cfg(windows)]
     {
-        let mut candidates = vec![directory.join(path)];
+        // A bare extensionless name is never a candidate: package managers
+        // drop a shell-script shim next to the `.cmd`/`.ps1` shims (npm
+        // writes all three), and CreateProcess refuses the script outright.
+        // Only PATHEXT extensions — plus `.ps1`, which PATHEXT omits — can
+        // run, so only they are proposed. An explicit override path keeps
+        // its exact name through `candidate_paths` instead.
+        let mut candidates = Vec::new();
         if path.extension().is_none() {
             let extensions =
                 env::var_os("PATHEXT").unwrap_or_else(|| OsString::from(".COM;.EXE;.BAT;.CMD"));
+            let raw = extensions.to_string_lossy();
             candidates.extend(
-                extensions
-                    .to_string_lossy()
-                    .split(';')
+                raw.split(';')
                     .map(|extension| directory.join(format!("{executable}{extension}"))),
             );
+            if !raw
+                .split(';')
+                .any(|extension| extension.eq_ignore_ascii_case(".PS1"))
+            {
+                candidates.push(directory.join(format!("{executable}.ps1")));
+            }
+        } else {
+            candidates.push(directory.join(path));
         }
         candidates
     }
@@ -795,6 +837,123 @@ mod tests {
             .expect("run the absolute CLI shim");
 
         assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "node-runtime-found"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{resolve_in_paths, ResolvedExecutable};
+
+    fn fixture_dir(name: &str) -> PathBuf {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.temp/cli-path-tests")
+            .join(format!("win-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create windows fixture directory");
+        root
+    }
+
+    fn write(path: &Path, contents: &str) {
+        fs::create_dir_all(path.parent().expect("fixture parent"))
+            .expect("create fixture directory");
+        fs::write(path, contents).expect("write fixture");
+    }
+
+    #[test]
+    fn finds_a_cmd_shim_by_extension_when_the_gui_path_is_sparse() {
+        let root = fixture_dir("cmd-shim");
+        let path = root.join("npm/codex.cmd");
+        write(&path, "@echo off\r\ncodex %*\r\n");
+        let directories = vec![root.join("npm")];
+
+        let resolved = resolve_in_paths("codex", None, &directories);
+
+        let resolved = resolved.expect("the cmd shim resolves");
+        assert_eq!(
+            resolved
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .to_lowercase(),
+            "codex.cmd"
+        );
+        assert_eq!(
+            resolved.parent().expect("parent"),
+            root.join("npm").as_path()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignores_an_extensionless_shim_beside_the_cmd_shim() {
+        let root = fixture_dir("bare-shim");
+        let dir = root.join("npm");
+        write(&dir.join("codex"), "#!/bin/sh\n");
+        let path = dir.join("codex.cmd");
+        write(&path, "@echo off\r\n");
+        let directories = vec![dir];
+
+        let resolved = resolve_in_paths("codex", None, &directories);
+
+        let resolved = resolved.expect("the cmd shim resolves");
+        assert_eq!(
+            resolved
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .to_lowercase(),
+            "codex.cmd"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_a_powershell_shim_when_no_cmd_shim_exists() {
+        let root = fixture_dir("ps1-shim");
+        let path = root.join("npm/agy.ps1");
+        write(&path, "# fixture\n");
+        let directories = vec![root.join("npm")];
+
+        let resolved = resolve_in_paths("agy", None, &directories);
+
+        assert_eq!(resolved.as_deref(), Some(path.as_path()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn executes_a_cmd_shim_with_spaces_in_its_path() {
+        let root = fixture_dir("cmd-spaces");
+        let bin = root.join("custom tools (x86)/bin");
+        let path = bin.join("codex.cmd");
+        write(&path, "@echo off\r\nnode \"%~dp0node\" --version\r\n");
+        let node = bin.join("node.cmd");
+        write(&node, "@echo off\r\necho node-runtime-found\r\n");
+        let resolved = ResolvedExecutable {
+            path,
+            search_path: bin.into_os_string(),
+        };
+
+        let output = resolved
+            .command()
+            .arg("--version")
+            .output()
+            .expect("run the cmd shim");
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(
+            output.status.success(),
+            "cmd shim failed: status={} stdout={:?} stderr={:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
             "node-runtime-found"

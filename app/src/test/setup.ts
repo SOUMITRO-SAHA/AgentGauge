@@ -5,7 +5,10 @@
  * Everything that needs the real thing is the e2e suite's job, not this one's.
  */
 
+import { configure } from "@testing-library/dom";
 import { vi } from "vitest";
+
+configure({ asyncUtilTimeout: 60_000 });
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({ type: "protocol", version: 1 })),

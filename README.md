@@ -19,8 +19,12 @@ AgentGauge uses local harness interfaces such as app-server, CLI, ACP, SDK, or R
 
 ## Install and use on your Mac
 
-**macOS is the only platform exercised in this repository today.** After you
-clone or download this project, you can run AgentGauge in two ways:
+**macOS is the primary platform, and Windows (x86_64) is also exercised:**
+the app builds, tests, bundles (NSIS/MSI), and runs its end-to-end suite on
+Windows. Linux is not verified. There is no published Windows installer yet —
+build Windows from source (below); the macOS widget and in-app updater remain
+macOS-only. After you clone or download this project, you can run AgentGauge
+in two ways on macOS:
 
 1. **GitHub release** — download the latest
    [release DMG](https://github.com/SOUMITRO-SAHA/AgentGauge/releases/latest)
@@ -63,7 +67,7 @@ wording so an agent can clone, build, and install without guessing.
 `https://github.com/SOUMITRO-SAHA/AgentGauge`
 
 > [!IMPORTANT]
-> **Current implementation:** Codex usage is read through `codex app-server`; the app discovers OpenCode-connected coding plans and models through OpenCode's local CLI, then reads supported plan data from provider coding-plan endpoints. OpenCode supplies stored credentials and its local session database supplies the local Stats history for supported plans without provider token history. The Antigravity CLI (`agy`) is detected with `--version`; its quota windows are read through its own documented `agy -p /usage` command (an internal CLI command that consumes no quota) and its local session record supplies Stats session statistics. Opt-in kickoff is available per connection for Codex and supported connected plans; rollover monitors watch every provider's reported resets, including a monitor-only card for Antigravity that never sends (its checks read the internal `/usage` command and spend no quota). Model choices are limited to harness-exposed models present in the bundled price list; that list only orders choices and does not verify subscription access or predict quota impact. The schedule follows reported reset times without verifying rollover. Pi, Claude Code, Kilo Code, and multi-account support are not implemented. macOS is the only platform exercised so far.
+> **Current implementation:** Codex usage is read through `codex app-server`; the app discovers OpenCode-connected coding plans and models through OpenCode's local CLI, then reads supported plan data from provider coding-plan endpoints. OpenCode supplies stored credentials and its local session database supplies the local Stats history for supported plans without provider token history. The Antigravity CLI (`agy`) is detected with `--version`; its quota windows are read through its own documented `agy -p /usage` command (an internal CLI command that consumes no quota) and its local session record supplies Stats session statistics. Opt-in kickoff is available per connection for Codex and supported connected plans; rollover monitors watch every provider's reported resets, including a monitor-only card for Antigravity that never sends (its checks read the internal `/usage` command and spend no quota). Model choices are limited to harness-exposed models present in the bundled price list; that list only orders choices and does not verify subscription access or predict quota impact. The schedule follows reported reset times without verifying rollover. Pi, Claude Code, Kilo Code, and multi-account support are not implemented. macOS and Windows are exercised; Linux is not.
 
 ## Product direction
 
@@ -93,9 +97,9 @@ See the [Product Requirements Document](docs/PRD.md) for the full scope, capabil
 - The app observes changes in the reported `resetsAt` value as the rollover signal.
 - Usage tabs cover Codex, every connected coding plan (the OpenCode-connected Z.AI, MiniMax, and Kimi plans — Z.AI live-verified; MiniMax/Kimi decode from vendor-documented endpoints and degrade to explicit unavailable), and a detected Antigravity CLI, whose four quota windows come from its own documented `/usage` command.
 - **Stats analytics:** Provider-reported token history is available for Codex and Z.AI. Local Codex rollout and OpenCode session records supply session statistics and model-over-time breakdowns where provider history is unavailable; a detected Antigravity CLI contributes its own quota windows (via the CLI's documented `/usage` command) and its local session record — sessions per day, with no token or cost figures, because Antigravity records no token counts locally. The Z.AI daily cost trajectory is an API-equivalent estimate based on the bundled price list, not a bill; unknown model prices and incomplete coverage remain explicit.
-- **Scheduled kickoff (opt-in, macOS):** per connection, the user can choose a harness-exposed model that also appears in the bundled price list, then choose an effort while stopped. The initial model is the lowest-ranked listed price; enabling resets effort to that model's lowest supported level and locks configuration until stopped. Price ranking is not a subscription-quota estimate and does not guarantee plan access. A scheduled "Hi" follows the latest reported reset without verifying rollover; it spends quota and cannot start or reset a window. A `launchd` LaunchAgent runs the same binary headless once a minute while the app is closed; the schedule file lives beside the widget snapshot in `~/Library/Application Support/AgentGauge/`.
+- **Scheduled kickoff (opt-in, macOS and Windows):** per connection, the user can choose a harness-exposed model that also appears in the bundled price list, then choose an effort while stopped. The initial model is the lowest-ranked listed price; enabling resets effort to that model's lowest supported level and locks configuration until stopped. Price ranking is not a subscription-quota estimate and does not guarantee plan access. A scheduled "Hi" follows the latest reported reset without verifying rollover; it spends quota and cannot start or reset a window. A resident headless service — a `launchd` LaunchAgent on macOS, an ONLOGON Task Scheduler task on Windows — runs the same binary while the app is closed; the schedule file lives beside the widget snapshot (`~/Library/Application Support/AgentGauge/` on macOS, `%APPDATA%\AgentGauge\` on Windows).
 - A manually initiated `sendPing` capability exists and consumes quota.
-- A read-only **Processes** screen shows the running processes, memory, and listening TCP ports of Codex, OpenCode, and Antigravity, plus each one's on-disk data footprint with a breakdown — Codex's session transcripts, archived transcripts, and SQLite databases (`state_5`, `thread_history`, goals, logs, memories, queue), OpenCode's session storage, logs, and `opencode.db`, and Antigravity's `~/.gemini` surfaces (CLI, IDE, ACP, IDE 2.0) with the shared root's non-Antigravity files in an everything-else bucket. Ports are shown when the platform can report them (macOS/Linux via `lsof`); a stdio server such as `codex app-server` is reported as listening on nothing, which is the true answer, and platforms without an inspector say so. Groups with nothing running and unreadable or not-yet-created data directories say so instead of showing a zero. The screen cannot stop, signal, or delete anything — the capability has no write.
+- A read-only **Processes** screen shows the running processes, memory, and listening TCP ports of Codex, OpenCode, and Antigravity, plus each one's on-disk data footprint with a breakdown — Codex's session transcripts, archived transcripts, and SQLite databases (`state_5`, `thread_history`, goals, logs, memories, queue), OpenCode's session storage, logs, and `opencode.db`, and Antigravity's `~/.gemini` surfaces (CLI, IDE, ACP, IDE 2.0) with the shared root's non-Antigravity files in an everything-else bucket. Ports are shown when the platform can report them (macOS/Linux via `lsof`, Windows via `netstat`); a stdio server such as `codex app-server` is reported as listening on nothing, which is the true answer, and platforms without an inspector say so. Groups with nothing running and unreadable or not-yet-created data directories say so instead of showing a zero. The screen cannot stop, signal, or delete anything — the capability has no write.
 - The macOS WidgetKit extension shows the selected provider's 5-hour and weekly quotas, with arrows to switch among providers that have a reading; Antigravity carries per-family quota pools with an in-widget picker instead of a single account-wide pair. The user adds it from the macOS widget gallery; WidgetCenter can report whether an AgentGauge widget is configured, but the app cannot install it or determine its placement location.
 
 The widget requires **macOS 14+ and Xcode 16+**. Build the macOS app and embed the extension with `bun run build:mac` from `app/`. See [`app/src-tauri/widget/README.md`](app/src-tauri/widget/README.md) before changing the extension or its build process.
@@ -122,7 +126,7 @@ install under `~/Applications` without downloading a release.
 Release mechanics, Homebrew, and costs:
 [`docs/updates/macos.md`](docs/updates/macos.md).
 
-Pi, Claude Code, Kilo Code, multi-account support, and analytics beyond those described above are **planned or under investigation**, not shipped integrations or features. Background scheduling on Windows and Linux is unimplemented.
+Pi, Claude Code, Kilo Code, multi-account support, and analytics beyond those described above are **planned or under investigation**, not shipped integrations or features. Background scheduling runs on macOS (launchd) and Windows (Task Scheduler); it is unimplemented on Linux.
 
 ## Usage-window behavior
 
@@ -149,6 +153,7 @@ bun run test           # Run unit and component tests
 bun run e2e            # Build and test the real native app
 bun run tauri build    # Build a native package for the current target
 bun run build:mac      # Build the macOS app and WidgetKit extension
+bun run build:win      # Build the Windows NSIS and MSI installers
 bun run build:install  # Build, replace any installed copy, refresh the placed widget, and launch (macOS)
 bun run widget:refresh # Restart the installed widget's extension so placed widgets render the installed binary (macOS)
 bun run icons:generate # Regenerate desktop icons from public/logo.svg
@@ -171,6 +176,26 @@ That builds the WidgetKit extension, removes prior AgentGauge app installs
 placed widgets. A failed build never removes an existing install.
 `bun run widget:refresh` repeats the widget refresh after manual bundle swaps.
 
+### Build and install locally (Windows)
+
+Prerequisites: Bun, the pinned Rust MSVC toolchain, and Visual Studio Build
+Tools 2022 with the C++ workload. Run commands from a Developer PowerShell
+for VS 2022 so `link.exe` is on PATH. Full steps:
+[`docs/getting-started.md`](docs/getting-started.md).
+
+```powershell
+cd app
+bun install
+bun run build:win
+```
+
+That produces NSIS and MSI installers under
+`app/src-tauri/target/release/bundle/`. The Windows build has no desktop
+widget (macOS WidgetKit only) and does not check the macOS updater channel;
+its background service is the `AgentGaugeBackground` ONLOGON scheduled task.
+App data lives under `%APPDATA%\AgentGauge\` (shared files) and
+`%APPDATA%\com.soumitrasaha.agentgauge\` (database and logs).
+
 The icon generator copies only macOS, Windows, and Linux assets into
 `app/src-tauri/icons/`. Tauri's CLI currently creates mobile files as part of
 its generation command, so those are isolated in a temporary directory and
@@ -180,7 +205,9 @@ use another SVG or write the generated icons elsewhere,
 pass the source and destination after `--`:
 `bun run icons:generate -- path/to/logo.svg path/to/output`.
 
-Native dependencies and packaging are platform-specific. A successful build on one operating system does not verify other operating systems or Linux distributions. macOS is currently the only exercised platform.
+On Windows, run Rust commands from a **Developer PowerShell for VS 2022** (or after `vcvars64.bat`) so cargo finds the MSVC linker; Visual Studio Build Tools with the C++ workload provides it. See [`docs/getting-started.md`](docs/getting-started.md) for the Windows build.
+
+Native dependencies and packaging are platform-specific. A successful build on one operating system does not verify other operating systems or Linux distributions. macOS and Windows (x86_64) are exercised; Linux is not.
 
 ## Testing
 
@@ -201,7 +228,7 @@ cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnin
 cargo check --manifest-path app/src-tauri/Cargo.toml
 ```
 
-The e2e suite drives the compiled app in its native webview and is verified on macOS only. Read [CONTRIBUTING.md](CONTRIBUTING.md) for change-specific gates and PR expectations.
+The e2e suite drives the compiled app in its native webview and is verified on macOS and Windows. Read [CONTRIBUTING.md](CONTRIBUTING.md) for change-specific gates and PR expectations.
 
 ## Architecture
 

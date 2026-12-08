@@ -210,6 +210,7 @@ impl KickoffSchedule {
 
     /// Whether any subscription is opted in — the condition for the system
     /// scheduler to be installed.
+    #[cfg(test)]
     pub fn any_enabled(&self) -> bool {
         self.subscriptions.iter().any(|sub| sub.enabled)
     }
@@ -222,19 +223,19 @@ pub struct KickoffStore {
 }
 
 impl KickoffStore {
-    /// Resolves the store from `$HOME`.
+    /// Resolves the store from the platform home directory.
     ///
-    /// `None` when `HOME` is unset: without a home directory there is nowhere
+    /// `None` when no home directory is exposed: without one there is nowhere
     /// to share the schedule from, and the kickoff surfaces as unsupported
     /// rather than pretending to be configured.
     pub fn from_env() -> Option<Self> {
-        let home = std::env::var_os("HOME")?;
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("AGENTGAUGE_DATA_DIR") {
             return Some(Self {
                 path: PathBuf::from(dir).join(SCHEDULE_FILE_NAME),
             });
         }
+        let home = crate::shared::app_support::home_directory()?.into_os_string();
         let filename = if cfg!(debug_assertions) {
             "kickoff-dev.json"
         } else {

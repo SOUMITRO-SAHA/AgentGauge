@@ -1,11 +1,14 @@
 # Getting started with AgentGauge
 
-This guide is for **people who want to run AgentGauge on their Mac** and for
-**coding agents** (Cursor, Codex, Claude Code, OpenCode, and similar) that
+This guide is for **people who want to run AgentGauge on their Mac or PC** and
+for **coding agents** (Cursor, Codex, Claude Code, OpenCode, and similar) that
 set up software from a GitHub repository.
 
-AgentGauge is **macOS-first**. macOS is the only platform exercised in this
-repository today. Windows and Linux builds are not verified here.
+AgentGauge is **macOS-first**. macOS and Windows (x86_64) are exercised in
+this repository: the app builds, tests, bundled installers, and end-to-end
+suite run on Windows. Linux is not verified. The desktop widget and the
+in-app updater remain macOS-only; there is no published Windows installer
+yet, so Windows installs are built from source (below).
 
 ## Quick choice
 
@@ -13,6 +16,7 @@ repository today. Windows and Linux builds are not verified here.
 | --- | --- |
 | Use the app as fast as possible on macOS | [Install from a GitHub release](#install-from-github-releases-macos) |
 | Avoid Gatekeeper prompts or verify every byte yourself | [Build and install from source](#build-and-install-from-source-macos) |
+| Run AgentGauge on Windows | [Build from source on Windows](#build-from-source-windows) |
 | Automate setup with an AI agent | [Agent setup playbook](#agent-setup-playbook) |
 
 Repository (clone or give this URL to your agent):
@@ -155,6 +159,63 @@ cd app
 bun run widget:refresh
 ```
 
+## Build from source (Windows)
+
+Windows has no published installer yet and no desktop widget — build from
+source and install the bundle it produces.
+
+### Prerequisites
+
+1. [Bun](https://bun.sh/)
+2. [Rust toolchain](https://www.rust-lang.org/tools/install) — the repo pins
+   the MSVC toolchain (`x86_64-pc-windows-msvc`) in
+   `app/src-tauri/rust-toolchain.toml`
+3. **Visual Studio Build Tools 2022** (or Visual Studio) with the
+   **Desktop development with C++** workload: this provides `link.exe`,
+   `cl.exe`, and the Windows SDK rustc invokes. A plain PowerShell cannot
+   find the linker, so run cargo commands from a
+   **Developer PowerShell for VS 2022** shell (or after calling
+   `vcvars64.bat`).
+4. **Microsoft Edge WebView2 runtime** — included with Windows 11 and most
+   Windows 10 machines; the NSIS installer offers the bootstrapper when it
+   is missing.
+
+### Build and install
+
+From a Developer PowerShell in a fresh clone:
+
+```powershell
+cd AgentGauge\app
+bun install
+bun run build:win
+```
+
+`build:win` runs `tauri build --bundles nsis,msi`. Outputs land in
+`app\src-tauri\target\release\bundle\nsis\` and `...\bundle\msi\`; run the
+NSIS setup (or the MSI) to install. For development without installing:
+
+```powershell
+bun run tauri dev
+```
+
+### Windows behaviour worth knowing
+
+- **Data:** the shared snapshot/kickoff files live in
+  `%APPDATA%\AgentGauge\`; the database and logs live in
+  `%APPDATA%\com.soumitrasaha.agentgauge\` (Tauri's app-data directory).
+- **Background service:** on first launch the app registers an
+  **ONLOGON Task Scheduler task** (`AgentGaugeBackground`) that runs the
+  same binary headless for rollover monitors and opted-in kickoff, the
+  Windows counterpart of the macOS LaunchAgent. To remove it:
+  `schtasks /Delete /TN AgentGaugeBackground /F`.
+- **Widget:** there is no Windows desktop widget. The app says so plainly
+  instead of offering macOS gallery steps.
+- **Updates:** the in-app updater checks macOS artifacts only, so Windows
+  installs update by installing a newer build.
+- **Tests:** `bun run test`, `cargo test` (from `app\src-tauri`), and the
+  end-to-end suite (`bun run e2e --spec ./e2e/specs/features/windows-platform.e2e.ts`)
+  all run on Windows.
+
 ## Agent setup playbook
 
 Give your coding agent **this repository** or paste the instructions below.
@@ -205,7 +266,10 @@ failed build, user declined Gatekeeper approval).
 
 ### What agents should not claim
 
-- Do not state Windows or Linux are verified in this repository.
+- Do not state Linux is verified in this repository. Windows (x86_64) is
+  exercised; Linux is not.
+- Do not state a published Windows installer exists yet — Windows installs
+  are built from source.
 - Do not bypass Gatekeeper with quarantine hacks unless the user explicitly
   requests it and understands the tradeoff.
 - Do not call `sendPing` or enable kickoff automation unless the user opts in

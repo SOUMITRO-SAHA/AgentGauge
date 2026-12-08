@@ -34,8 +34,6 @@ pub const KEEP_DAYS: i64 = 7;
 const LEVEL_ENV: &str = "AGENTGAUGE_LOG_LEVEL";
 const FILE_PREFIX: &str = "agentgauge-";
 const MS_PER_DAY: i64 = 86_400_000;
-const APP_IDENTIFIER: &str = "com.soumitrasaha.agentgauge";
-
 static SINK: OnceLock<Sink> = OnceLock::new();
 static MAX_LEVEL_RANK: AtomicU8 = AtomicU8::new(3);
 
@@ -63,20 +61,18 @@ pub fn init(clock: Arc<dyn Clock>, dir: PathBuf) -> Result<(), Error> {
 
 /// The log directory for a process with no Tauri runtime to ask.
 ///
-/// The headless kickoff worker is scheduled only by the macOS LaunchAgent, so
-/// this composes the path `app_data_dir` resolves to on macOS —
-/// `$HOME/Library/Application Support/<identifier>/logs`. Returns `None` off
-/// macOS, where nothing schedules a worker.
+/// The headless workers are scheduled by the platform's login scheduler, so
+/// this composes the path `app_data_dir` resolves to on each platform —
+/// `$HOME/Library/Application Support/<identifier>/logs` on macOS,
+/// `%APPDATA%/<identifier>/logs` on Windows (the roaming app-data root),
+/// and the XDG data home on Linux. Returns `None` only for an empty home,
+/// where there is nowhere to compose a path from.
 pub fn app_log_dir_from_home(home: &std::ffi::OsStr) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
+    if home.is_empty() {
         return None;
     }
-    Some(
-        Path::new(home)
-            .join("Library/Application Support")
-            .join(APP_IDENTIFIER)
-            .join("logs"),
-    )
+    let home = Path::new(home);
+    Some(crate::shared::app_support::app_data_dir_from_home(home).join("logs"))
 }
 
 struct Sink {

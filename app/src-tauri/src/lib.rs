@@ -57,44 +57,14 @@ fn resolve_data_dir(app: &tauri::App) -> Option<std::path::PathBuf> {
 }
 
 fn is_service_running() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        let home = match std::env::var_os("HOME") {
-            Some(h) => h,
-            None => return false,
-        };
-        let lock_suffix = if cfg!(debug_assertions) { "-dev" } else { "" };
-        let lock_path = shared::app_support::app_support_dir(&home)
-            .join(format!("background-service{lock_suffix}.lock"));
-        let Ok(file) = std::fs::OpenOptions::new().write(true).open(&lock_path) else {
-            return false;
-        };
-        use std::os::fd::AsRawFd;
-        // SAFETY: Nonblocking exclusive lock attempt — if it succeeds the
-        // service is NOT running (no one else holds the lock).
-        let got_lock = unsafe { libc_flock(file.as_raw_fd(), 2 | 4) } == 0;
-        if got_lock {
-            let _ = unsafe { libc_flock(file.as_raw_fd(), 8) };
-            false
-        } else {
-            true
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    #[link_name = "flock"]
-    fn libc_flock(fd: i32, operation: i32) -> i32;
+    modules::background::is_service_running()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("background-service") {
-        if let Some(home) = std::env::var_os("HOME") {
-            if let Some(dir) = shared::logging::app_log_dir_from_home(&home) {
+        if let Some(home) = shared::app_support::home_directory() {
+            if let Some(dir) = shared::logging::app_log_dir_from_home(home.as_os_str()) {
                 let _ = shared::logging::init(Arc::new(shared::clock::SystemClock), dir);
             }
         }
@@ -108,8 +78,8 @@ pub fn run() {
         if modules::background::agent::is_installed() && is_service_running() {
             return;
         }
-        if let Some(home) = std::env::var_os("HOME") {
-            if let Some(dir) = shared::logging::app_log_dir_from_home(&home) {
+        if let Some(home) = shared::app_support::home_directory() {
+            if let Some(dir) = shared::logging::app_log_dir_from_home(home.as_os_str()) {
                 let _ = shared::logging::init(Arc::new(shared::clock::SystemClock), dir);
             }
         }
@@ -119,8 +89,8 @@ pub fn run() {
         if modules::background::agent::is_installed() && is_service_running() {
             return;
         }
-        if let Some(home) = std::env::var_os("HOME") {
-            if let Some(dir) = shared::logging::app_log_dir_from_home(&home) {
+        if let Some(home) = shared::app_support::home_directory() {
+            if let Some(dir) = shared::logging::app_log_dir_from_home(home.as_os_str()) {
                 let _ = shared::logging::init(Arc::new(shared::clock::SystemClock), dir);
             }
         }
@@ -146,11 +116,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
-            if let Ok(executable) = std::env::current_exe() {
-                if let Err(error) = modules::background::agent::install(&executable) {
-                    log::warn!("background service registration failed: {}", error.message);
-                }
-            }
             // Where every durable store lives: the app-data directory,
             // resolved once here and handed to the modules that own
             // persistence. No module reaches for a global. Debug builds may
@@ -162,6 +127,12 @@ pub fn run() {
             if let Some(dir) = data_dir.as_deref() {
                 let _ =
                     shared::logging::init(Arc::new(shared::clock::SystemClock), dir.join("logs"));
+            }
+
+            if let Ok(executable) = std::env::current_exe() {
+                if let Err(error) = modules::background::agent::install(&executable) {
+                    log::warn!("background service registration failed: {}", error.message);
+                }
             }
 
             // One database behind every persisted store. Without a usable
@@ -195,9 +166,10 @@ pub fn run() {
             let automation = {
                 let store = AutomationStore::new(Arc::clone(&database))
                     .with_legacy(data_dir.clone().map(|dir| dir.join("automation.json")));
-                let mut runner = AutomationRunner::new(Arc::clone(&registry))
-                    .with_store(store)
-                    .with_external_service();
+                let mut runner = AutomationRunner::new(Arc::clone(&registry)).with_store(store);
+                if modules::background::agent::external_service_available() {
+                    runner = runner.with_external_service();
+                }
                 // Every monitor reading also feeds the kickoff schedule, so
                 // its worker stays on the freshest window boundary without
                 // polling providers itself.
@@ -215,8 +187,11 @@ pub fn run() {
                     }));
                 }
                 // The persisted choices run again before the first frame
-                // renders.
-                Arc::new(runner)
+                // renders. In external-service mode this is a no-op: the
+                // resident service owns the polling threads.
+                let runner = Arc::new(runner);
+                runner.resume_persisted();
+                runner
             };
 
             // Behind an `Arc` because a dispatch runs its blocking read on
@@ -324,20 +299,33 @@ fn run_kickoff_worker(registry: &ProviderRegistry) -> i32 {
     }
 }
 
+/// The directory holding the shared `agentgauge.db` for a headless process.
+///
+/// The GUI opens its database in Tauri's `app_data_dir`; the background
+/// service must open the same file or it polls a database whose automation
+/// choices were never the ones the user made. Composed from the environment
+/// because a headless worker has no Tauri runtime to ask. Debug builds
+/// honour the same `AGENTGAUGE_DATA_DIR` sandbox as the GUI.
+fn background_database_dir() -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("AGENTGAUGE_DATA_DIR") {
+        if !dir.is_empty() {
+            return Some(std::path::PathBuf::from(dir));
+        }
+    }
+    let home = shared::app_support::home_directory()?;
+    Some(shared::app_support::app_data_dir_from_home(&home))
+}
+
 fn run_background_service() -> i32 {
-    #[cfg(target_os = "macos")]
     let Some(_lock) = modules::background::claim_service() else {
         return 0;
     };
-    #[cfg(not(target_os = "macos"))]
-    return 1;
 
-    #[cfg(target_os = "macos")]
     {
         let registry = Arc::new(ProviderRegistry::new());
         let kickoff = KickoffStore::from_env().map(Arc::new);
-        let automation = std::env::var_os("HOME")
-            .map(|home| shared::app_support::app_support_dir(&home))
+        let automation = background_database_dir()
             .and_then(|dir| {
                 Database::open(&dir.join("agentgauge.db"))
                     .ok()

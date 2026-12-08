@@ -241,9 +241,8 @@ where
 /// The CLI arguments for the provider listing, with the home directory
 /// pinned as the location when the platform exposes one.
 fn listing_args() -> Vec<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok();
+    let home = crate::shared::app_support::home_directory()
+        .map(|path| path.to_string_lossy().into_owned());
     let mut args = vec![
         "api".to_string(),
         "get".to_string(),
