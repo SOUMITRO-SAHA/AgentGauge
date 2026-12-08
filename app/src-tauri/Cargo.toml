@@ -27,7 +27,7 @@ testkit = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 # The app's only HTTP client: the plugin's vetted reqwest stack, used for the
 # coding-plan usage endpoints. No hand-rolled transport anywhere.

@@ -22,8 +22,8 @@ AgentGauge uses local harness interfaces such as app-server, CLI, ACP, SDK, or R
 **macOS is the primary platform, and Windows (x86_64) is also exercised:**
 the app builds, tests, bundles (NSIS/MSI), and runs its end-to-end suite on
 Windows. Linux is not verified. There is no published Windows installer yet —
-build Windows from source (below); the macOS widget and in-app updater remain
-macOS-only. After you clone or download this project, you can run AgentGauge
+build Windows from source (below); the desktop widget and in-app updater remain
+macOS-only (Windows gets a tray widget instead). After you clone or download this project, you can run AgentGauge
 in two ways on macOS:
 
 1. **GitHub release** — download the latest
@@ -102,7 +102,7 @@ See the [Product Requirements Document](docs/PRD.md) for the full scope, capabil
 - A read-only **Processes** screen shows the running processes, memory, and listening TCP ports of Codex, OpenCode, and Antigravity, plus each one's on-disk data footprint with a breakdown — Codex's session transcripts, archived transcripts, and SQLite databases (`state_5`, `thread_history`, goals, logs, memories, queue), OpenCode's session storage, logs, and `opencode.db`, and Antigravity's `~/.gemini` surfaces (CLI, IDE, ACP, IDE 2.0) with the shared root's non-Antigravity files in an everything-else bucket. Ports are shown when the platform can report them (macOS/Linux via `lsof`, Windows via `netstat`); a stdio server such as `codex app-server` is reported as listening on nothing, which is the true answer, and platforms without an inspector say so. Groups with nothing running and unreadable or not-yet-created data directories say so instead of showing a zero. The screen cannot stop, signal, or delete anything — the capability has no write.
 - The macOS WidgetKit extension shows the selected provider's 5-hour and weekly quotas, with arrows to switch among providers that have a reading; Antigravity carries per-family quota pools with an in-widget picker instead of a single account-wide pair. The user adds it from the macOS widget gallery; WidgetCenter can report whether an AgentGauge widget is configured, but the app cannot install it or determine its placement location.
 
-The widget requires **macOS 14+ and Xcode 16+**. Build the macOS app and embed the extension with `bun run build:mac` from `app/`. See [`app/src-tauri/widget/README.md`](app/src-tauri/widget/README.md) before changing the extension or its build process.
+The widget requires **macOS 14+ and Xcode 16+**. Build the macOS app and embed the extension with `bun run build:mac` from `app/`. See [`app/src-tauri/widget/README.md`](app/src-tauri/widget/README.md) before changing the extension or its build process. Windows has no desktop widget; instead the app puts a tray icon in the notification area whose tooltip and menu show the latest reported readings (refreshed every minute while the app is open), with **Open AgentGauge** and **Quit AgentGauge** actions.
 
 ## macOS distribution
 

@@ -208,8 +208,13 @@ bun run tauri dev
   same binary headless for rollover monitors and opted-in kickoff, the
   Windows counterpart of the macOS LaunchAgent. To remove it:
   `schtasks /Delete /TN AgentGaugeBackground /F`.
-- **Widget:** there is no Windows desktop widget. The app says so plainly
-  instead of offering macOS gallery steps.
+- **Widget:** there is no Windows desktop widget (the WidgetKit widget is
+  macOS-only, and the in-app widget panel says so). Windows instead gets a
+  **tray widget**: after launch, look for the AgentGauge icon in the
+  notification area (it may sit under the hidden-icons chevron). Its tooltip
+  and menu show the latest reported 5-hour/weekly readings, refreshed every
+  minute while the app is open; **Open AgentGauge** shows the window and
+  **Quit AgentGauge** exits.
 - **Updates:** the in-app updater checks macOS artifacts only, so Windows
   installs update by installing a newer build.
 - **Tests:** `bun run test`, `cargo test` (from `app\src-tauri`), and the

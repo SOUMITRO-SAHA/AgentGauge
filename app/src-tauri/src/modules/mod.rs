@@ -18,5 +18,6 @@ pub mod permissions;
 pub mod process_insights;
 pub mod providers;
 pub mod settings;
+pub mod tray_widget;
 pub mod updates;
 pub mod widget;

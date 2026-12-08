@@ -194,6 +194,11 @@ pub fn run() {
                 runner
             };
 
+            #[cfg(windows)]
+            if let Err(error) = modules::tray_widget::install(app.handle(), Arc::clone(&registry)) {
+                log::warn!("tray widget registration failed: {error}");
+            }
+
             // Behind an `Arc` because a dispatch runs its blocking read on
             // another thread: the command hands that read an owned handle
             // rather than a borrow, so nothing is held across the boundary.
