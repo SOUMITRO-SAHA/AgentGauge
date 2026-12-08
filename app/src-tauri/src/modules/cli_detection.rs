@@ -68,7 +68,12 @@ fn detect_one(tool: CliTool) -> CliToolStatus {
 }
 
 fn detect_executable(tool: CliTool, executable: &str, override_variable: &str) -> CliToolStatus {
-    let Some(candidate) = executable::resolve(executable, override_variable) else {
+    let resolved = if tool == CliTool::OpenCode {
+        executable::resolve_preferring_major(executable, override_variable, 2)
+    } else {
+        executable::resolve(executable, override_variable)
+    };
+    let Some(candidate) = resolved else {
         return unavailable(
             tool,
             executable,

@@ -95,6 +95,67 @@ pub fn resolve(executable: &str, override_variable: &str) -> Option<ResolvedExec
     candidates(executable, override_variable).into_iter().next()
 }
 
+/// Resolves among candidates, preferring one whose `--version` reports a
+/// major version of at least `minimum_major`.
+///
+/// Two OpenCode lines install under the same `opencode` name (v2 and v1)
+/// and may coexist in different PATH locations, so search order alone
+/// does not guarantee the current major wins. Probing only happens when
+/// more than one candidate file exists; with zero or one the answer is
+/// the same as [`resolve`] without spawning anything.
+pub fn resolve_preferring_major(
+    executable: &str,
+    override_variable: &str,
+    minimum_major: u32,
+) -> Option<ResolvedExecutable> {
+    let candidates = candidates(executable, override_variable);
+    if candidates.len() <= 1 {
+        return candidates.into_iter().next();
+    }
+    let majors: Vec<Option<u32>> = candidates
+        .iter()
+        .map(probe_version_major)
+        .collect();
+    let index = preferred_index(&majors, minimum_major);
+    candidates.into_iter().nth(index)
+}
+
+fn probe_version_major(candidate: &ResolvedExecutable) -> Option<u32> {
+    let output = candidate
+        .command()
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    major_of_version_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The first index reporting at least `minimum_major`, else the first
+/// candidate — preserving plain resolution order when nothing qualifies.
+pub(crate) fn preferred_index(majors: &[Option<u32>], minimum_major: u32) -> usize {
+    majors
+        .iter()
+        .position(|major| major.is_some_and(|major| major >= minimum_major))
+        .unwrap_or(0)
+}
+
+/// The major component of a `--version` banner, whatever prefix it
+/// carries: `1.19.5`, `v2.4.6`, and `opencode v2.4.6` all parse.
+pub(crate) fn major_of_version_output(text: &str) -> Option<u32> {
+    for token in text.split_whitespace() {
+        let token = token.trim_start_matches('v');
+        if let Some((major, _rest)) = token.split_once('.') {
+            if !major.is_empty() && major.chars().all(|ch| ch.is_ascii_digit()) {
+                return major.parse().ok();
+            }
+        }
+    }
+    None
+}
+
 pub fn not_found_reason(override_variable: &str) -> String {
     format!(
         "Executable was not found in the app PATH or common install locations. Set {override_variable} to its absolute path."
@@ -864,6 +925,21 @@ mod windows_tests {
         fs::create_dir_all(path.parent().expect("fixture parent"))
             .expect("create fixture directory");
         fs::write(path, contents).expect("write fixture");
+    }
+
+    #[test]
+    fn version_majors_parse_from_every_banner_shape() {
+        use super::{major_of_version_output, preferred_index};
+
+        assert_eq!(major_of_version_output("1.19.5"), Some(1));
+        assert_eq!(major_of_version_output("v2.4.6"), Some(2));
+        assert_eq!(major_of_version_output("opencode v2.4.6"), Some(2));
+        assert_eq!(major_of_version_output("no version here"), None);
+        assert_eq!(preferred_index(&[Some(1), Some(2)], 2), 1);
+        assert_eq!(preferred_index(&[Some(2), Some(1)], 2), 0);
+        assert_eq!(preferred_index(&[Some(1), Some(1)], 2), 0);
+        assert_eq!(preferred_index(&[None, None], 2), 0);
+        assert_eq!(preferred_index(&[None, Some(2)], 2), 1);
     }
 
     #[test]

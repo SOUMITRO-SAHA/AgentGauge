@@ -151,7 +151,9 @@ impl OpenCodeCatalog {
     where
         T: FnMut(&[&str]) -> Result<String, Error>,
     {
-        match read_listing_with_retry(&mut fetch, pause) {
+        let listing = read_listing_with_retry(&mut fetch, pause, &v2_listing_args())
+            .or_else(|_| read_listing_with_retry(&mut fetch, pause, &listing_args()));
+        match listing {
             Ok(listing) => {
                 let entries: Vec<ExportEntry> = fetch(&["auth", "export"])
                     .ok()
@@ -236,19 +238,16 @@ fn decode<T: serde::de::DeserializeOwned>(stdout: &str) -> Result<T, Error> {
     })
 }
 
-/// Reads the connected-provider listing, retrying an empty answer.
-///
-/// The invocation pins `location[directory]` to the user's home: OpenCode's
-/// default location is the daemon's own spawn directory, which is arbitrary
-/// from this app's perspective. The raw `get /api/provider` path is used
-/// because the operation-id spelling changed between OpenCode releases while
-/// the route itself did not.
-fn read_listing_with_retry<T>(fetch: T, pause: Duration) -> Result<ListingResponse, Error>
+/// Reads the connected-provider listing with one argument shape,
+/// retrying an empty answer until the daemon has booted.
+fn read_listing_with_retry<T>(
+    fetch: &mut T,
+    pause: Duration,
+    args: &[String],
+) -> Result<ListingResponse, Error>
 where
     T: FnMut(&[&str]) -> Result<String, Error>,
 {
-    let mut fetch = fetch;
-    let args = listing_args();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut attempts = 0;
     loop {
@@ -372,14 +371,26 @@ fn default_auth_path() -> Option<std::path::PathBuf> {
 /// The CLI arguments for the provider listing, with the home directory
 /// pinned as the location when the platform exposes one.
 fn listing_args() -> Vec<String> {
-    let home = crate::shared::app_support::home_directory()
-        .map(|path| path.to_string_lossy().into_owned());
-    let mut args = vec![
+    with_location_param(vec![
         "api".to_string(),
         "get".to_string(),
         "/api/provider".to_string(),
-    ];
-    if let Some(home) = home {
+    ])
+}
+
+/// The v2 operation-id spelling of the same listing.
+///
+/// Preferred over the v1 raw-route call when the resolved binary is
+/// OpenCode 2; on a v1 binary this call fails and the caller falls back
+/// to [`listing_args`].
+fn v2_listing_args() -> Vec<String> {
+    with_location_param(vec!["api".to_string(), "provider.list".to_string()])
+}
+
+fn with_location_param(mut args: Vec<String>) -> Vec<String> {
+    if let Some(home) =
+        crate::shared::app_support::home_directory().map(|path| path.to_string_lossy().into_owned())
+    {
         args.push("--param".to_string());
         args.push(format!("location[directory]={home}"));
     }
@@ -412,14 +423,27 @@ fn parse_model_listing(output: &str) -> Vec<OpenCodeModel> {
         .collect()
 }
 
+/// The OpenCode binary this process uses, resolved once: a v2 binary
+/// when one is present anywhere on the search path, else the first
+/// candidate in plain resolution order (v1). Both lines install as
+/// `opencode`, so PATH order alone cannot express the preference.
+fn resolve_opencode() -> Option<executable::ResolvedExecutable> {
+    static RESOLVED: std::sync::OnceLock<Option<executable::ResolvedExecutable>> =
+        std::sync::OnceLock::new();
+    RESOLVED
+        .get_or_init(|| {
+            executable::resolve_preferring_major(OPENCODE_EXECUTABLE, "AGENTGAUGE_OPENCODE_PATH", 2)
+        })
+        .clone()
+}
+
 fn run_capture(args: &[&str], timeout: Duration) -> Result<String, Error> {
-    let resolved = executable::resolve(OPENCODE_EXECUTABLE, "AGENTGAUGE_OPENCODE_PATH")
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::ProviderMissing,
-                executable::not_found_reason("AGENTGAUGE_OPENCODE_PATH"),
-            )
-        })?;
+    let resolved = resolve_opencode().ok_or_else(|| {
+        Error::new(
+            ErrorKind::ProviderMissing,
+            executable::not_found_reason("AGENTGAUGE_OPENCODE_PATH"),
+        )
+    })?;
     let mut child = resolved
         .command()
         .args(args)
@@ -832,6 +856,57 @@ mod tests {
             catalog.api_key("minimax-coding-plan").expect("reads"),
             Some("k2".to_string())
         );
+    }
+
+    #[test]
+    fn the_v2_listing_is_tried_before_the_v1_route() {
+        let mut seen: Vec<String> = Vec::new();
+        let catalog = OpenCodeCatalog::read_with_retry_pause(
+            |args| {
+                seen.push(args.join(" "));
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Ok("[]".to_string())
+                }
+            },
+            Duration::ZERO,
+        )
+        .expect("reads");
+        assert!(catalog
+            .subscriptions()
+            .iter()
+            .any(|sub| sub.provider_id == "zai-coding-plan"));
+        assert!(
+            seen.iter().any(|call| call.contains("provider.list")),
+            "v2 operation call missing from {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|call| call.contains("api get")),
+            "v1 route must not be called when v2 answers: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_v2_listing_falls_back_to_the_v1_route() {
+        let catalog = OpenCodeCatalog::read_with_retry_pause(
+            |args| {
+                if args.get(1) == Some(&"provider.list") {
+                    return Err(Error::provider_error("unknown operation"));
+                }
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Ok("[]".to_string())
+                }
+            },
+            Duration::ZERO,
+        )
+        .expect("reads");
+        assert!(catalog
+            .subscriptions()
+            .iter()
+            .any(|sub| sub.provider_id == "zai-coding-plan"));
     }
 
     #[test]
