@@ -106,9 +106,14 @@ pub fn plist_xml(executable: &str) -> String {
 ///
 /// macOS always delegates, as it always has: registration is attempted at
 /// startup and a bundled install gets its LaunchAgent. Windows delegates
-/// only once its logon task is actually registered; if Task Scheduler
-/// refused, the GUI polls in-process rather than leaving enabled monitors
-/// permanently silent. Other platforms poll in-process.
+/// only once its logon task is registered *and* the service process is
+/// actually running (holding the single-instance mutex); registration in
+/// setup verifies the start, so a task whose service never came up leaves
+/// the GUI polling in-process rather than enabled monitors permanently
+/// silent. A debug build pointed at a sandbox data directory delegates
+/// like macOS does there: the sandboxed binary registers no service, and
+/// the GUI must not spawn in-process tickers against the sandbox (or,
+/// worse, real providers) during e2e. Other platforms poll in-process.
 pub fn external_service_available() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -116,12 +121,21 @@ pub fn external_service_available() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        is_installed()
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AGENTGAUGE_DATA_DIR").is_some() {
+            return true;
+        }
+        windows_should_delegate(is_installed(), super::is_service_running())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         false
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_should_delegate(installed: bool, running: bool) -> bool {
+    installed && running
 }
 
 pub fn is_installed() -> bool {
@@ -344,6 +358,12 @@ fn encode_utf16le_base64(text: &str) -> String {
     encoded
 }
 
+/// Registers the logon task for this executable if needed, starts it, and
+/// verifies the service process actually claimed the single-instance
+/// mutex — the same start verification the macOS installer performs
+/// against launchd. A task that never comes up is an error here so the
+/// caller falls back to in-process polling instead of delegating to a
+/// dead service.
 #[cfg(windows)]
 fn install_windows(executable: &Path) -> Result<(), Error> {
     #[cfg(debug_assertions)]
@@ -359,7 +379,15 @@ fn install_windows(executable: &Path) -> Result<(), Error> {
         register_task(executable)?;
     }
     let _ = run_schtasks(&["/Run", "/TN", TASK_NAME]);
-    Ok(())
+    for _ in 0..20 {
+        if super::is_service_running() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err(Error::storage(
+        "The background service task was registered but the service did not start.",
+    ))
 }
 
 #[cfg(test)]
@@ -376,6 +404,14 @@ mod tests {
         assert!(!xml.contains("WatchPaths"));
         assert!(!xml.contains("kickoff-worker"));
         assert!(!xml.contains("widget-refresh-worker"));
+    }
+
+    #[test]
+    fn windows_delegation_requires_a_registered_task_and_a_running_service() {
+        assert!(super::windows_should_delegate(true, true));
+        assert!(!super::windows_should_delegate(true, false));
+        assert!(!super::windows_should_delegate(false, true));
+        assert!(!super::windows_should_delegate(false, false));
     }
 
     #[cfg(windows)]
