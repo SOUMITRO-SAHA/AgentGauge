@@ -68,6 +68,16 @@ fn gui_kickoff_ticker_enabled(external_service: bool, kickoff_available: bool) -
     !external_service && kickoff_available
 }
 
+/// Whether one GUI ticker round may tick. Rechecked every round because
+/// a service can appear after startup (a slow first start, or Task
+/// Scheduler restarting a crashed one): while it runs, the service owns
+/// the tick and the GUI round skips rather than racing it. The schedule
+/// lock in `worker::tick` remains the correctness backstop for the
+/// check-to-send window.
+fn gui_ticker_may_tick_now(service_running: bool) -> bool {
+    !service_running
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("background-service") {
@@ -206,20 +216,21 @@ pub fn run() {
                         let _ = std::thread::Builder::new()
                             .name("agentgauge-gui-kickoff".to_string())
                             .spawn(move || loop {
-                                let now = crate::shared::clock::Clock::now_ms(
-                                    &crate::shared::clock::SystemClock,
-                                );
-                                let kick =
-                                    |kind: crate::shared::domain::ProviderKind,
-                                     prompt: &str,
-                                     model: Option<&str>,
-                                     effort: Option<&str>| {
+                                if gui_ticker_may_tick_now(is_service_running()) {
+                                    let now = crate::shared::clock::Clock::now_ms(
+                                        &crate::shared::clock::SystemClock,
+                                    );
+                                    let kick = |kind: crate::shared::domain::ProviderKind,
+                                                prompt: &str,
+                                                model: Option<&str>,
+                                                effort: Option<&str>| {
                                         tick_registry.kickoff(kind, prompt, model, effort)
                                     };
-                                if let Err(error) =
-                                    modules::kickoff::worker::tick(&kickoff, now, &kick)
-                                {
-                                    log::error!("GUI kickoff tick failed: {}", error.message);
+                                    if let Err(error) =
+                                        modules::kickoff::worker::tick(&kickoff, now, &kick)
+                                    {
+                                        log::error!("GUI kickoff tick failed: {}", error.message);
+                                    }
                                 }
                                 std::thread::sleep(std::time::Duration::from_secs(30));
                             });
@@ -427,7 +438,7 @@ fn run_background_service() -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::gui_kickoff_ticker_enabled;
+    use super::{gui_kickoff_ticker_enabled, gui_ticker_may_tick_now};
 
     #[test]
     fn the_gui_kickoff_ticker_runs_only_without_an_external_service() {
@@ -435,5 +446,11 @@ mod tests {
         assert!(!gui_kickoff_ticker_enabled(true, true));
         assert!(!gui_kickoff_ticker_enabled(false, false));
         assert!(!gui_kickoff_ticker_enabled(true, false));
+    }
+
+    #[test]
+    fn a_gui_ticker_round_skips_while_a_service_is_running() {
+        assert!(gui_ticker_may_tick_now(false));
+        assert!(!gui_ticker_may_tick_now(true));
     }
 }
