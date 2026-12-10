@@ -325,11 +325,22 @@ impl KickoffStore {
         self.update_checked(kind, |sub| Ok(change(sub)))
     }
 
+    /// Acquires the cross-process lock serializing schedule transactions.
+    ///
+    /// The holder must keep the guard alive across its whole
+    /// load-modify-save sequence: two processes (GUI hooks and whichever
+    /// process is ticking) otherwise interleave loads and saves, losing
+    /// updates — and two tickers could both fire the same due kickoff.
+    pub fn acquire_lock(&self) -> Result<crate::shared::file_lock::FileLock, Error> {
+        crate::shared::file_lock::acquire(&self.path.with_extension("lock"))
+    }
+
     fn update_checked(
         &self,
         kind: ProviderKind,
         change: impl FnOnce(KickoffSubscription) -> Result<KickoffSubscription, Error>,
     ) -> Result<KickoffSubscription, Error> {
+        let _lock = self.acquire_lock()?;
         let mut schedule = self.load();
         let position = schedule
             .subscriptions

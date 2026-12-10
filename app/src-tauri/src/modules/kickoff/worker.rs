@@ -26,6 +26,12 @@ pub type KickFn<'a> =
 /// fired, so the 61-of-60 ticks that do nothing leave the file — and the disk
 /// — alone.
 pub fn tick(store: &KickoffStore, now_ms: i64, kick: &KickFn) -> Result<usize, Error> {
+    // Held across the whole load-fire-save transaction: a second ticker
+    // in another process (the GUI fallback thread, a late-starting or
+    // restarted background service, the legacy worker) waits here, then
+    // loads the schedule this tick saved — whose fired subs are no
+    // longer due — instead of sending the same kickoff twice.
+    let _lock = store.acquire_lock()?;
     let mut schedule = store.load();
     let mut fired = 0;
 
@@ -110,6 +116,54 @@ mod tests {
             .expect("entry");
         assert_eq!(zai.last_accepted, Some(true));
         assert_eq!(zai.next_kick_at, Some(10_000 + WINDOW_MS + KICK_DELAY_MS));
+    }
+
+    #[test]
+    fn a_tick_waits_for_the_schedule_lock_then_fires_exactly_once() {
+        let mut sub = KickoffSubscription::new(ProviderKind::Zai);
+        sub.set_enabled(true, 0);
+        let store = store_with(sub, "locked-tick");
+        let lock = store.acquire_lock().expect("acquire the schedule lock");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let ticking_store = store.clone();
+        let handle = std::thread::spawn(move || {
+            let fired = tick(
+                &ticking_store,
+                10_000,
+                &|_kind, _prompt, _model, _effort| {
+                    Ok(PingOutcome {
+                        accepted: true,
+                        reply: "hi".into(),
+                        usage: None,
+                        reason: None,
+                    })
+                },
+            )
+            .expect("ticks");
+            let _ = done_tx.send(fired);
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the tick must block while the schedule lock is held"
+        );
+        drop(lock);
+        assert_eq!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the tick completes once the lock is released"),
+            1
+        );
+        handle.join().expect("tick thread");
+
+        let fired = tick(&store, 10_000, &|_k, _p, _m, _e| {
+            unreachable!("the fired subscription is no longer due")
+        })
+        .expect("second tick");
+        assert_eq!(fired, 0);
     }
 
     #[test]
