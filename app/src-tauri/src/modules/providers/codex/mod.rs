@@ -342,13 +342,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live probe: requires a real codex on PATH"]
     fn status_reports_the_installed_version() {
-        if crate::shared::executable::resolve("codex", "AGENTGAUGE_CODEX_PATH").is_none() {
-            return;
-        }
         let provider = CodexProvider::new(transport::CODEX_EXECUTABLE);
         let status = provider.status();
-        assert!(status.installed, "expected codex on PATH in CI");
+        assert!(
+            status.installed,
+            "expected codex on PATH for this ignored live probe"
+        );
         assert!(status.version.unwrap().starts_with("codex-cli"));
     }
 

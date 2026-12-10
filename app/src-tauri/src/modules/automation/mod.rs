@@ -891,10 +891,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live probe: requires a real codex on PATH"]
     fn poll_enabled_due_detects_rollovers_and_feeds_the_kickoff_schedule() {
-        if crate::shared::executable::resolve("codex", "AGENTGAUGE_CODEX_PATH").is_none() {
-            return;
-        }
         let store = temp_store("poll-enabled-due");
         store
             .update(ProviderKind::Codex, |mut record| {
