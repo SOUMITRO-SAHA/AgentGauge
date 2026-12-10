@@ -8,7 +8,7 @@
 import { configure } from "@testing-library/dom";
 import { vi } from "vitest";
 
-configure({ asyncUtilTimeout: 60_000 });
+configure({ asyncUtilTimeout: 15_000 });
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({ type: "protocol", version: 1 })),
