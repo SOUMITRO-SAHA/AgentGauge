@@ -5,8 +5,9 @@ for **coding agents** (Cursor, Codex, Claude Code, OpenCode, and similar) that
 set up software from a GitHub repository.
 
 AgentGauge is **macOS-first**. macOS and Windows (x86_64) are exercised in
-this repository: the app builds, tests, bundled installers, and end-to-end
-suite run on Windows. Linux is not verified. The desktop widget and the
+this repository: the app builds, tests, and bundled installers run on
+Windows, along with targeted end-to-end specs (the full suite has not been
+run there yet). Linux is not verified. The desktop widget and the
 in-app updater remain macOS-only; there is no published Windows installer
 yet, so Windows installs are built from source (below).
 
@@ -217,9 +218,9 @@ bun run tauri dev
   **Quit AgentGauge** exits.
 - **Updates:** the in-app updater checks macOS artifacts only, so Windows
   installs update by installing a newer build.
-- **Tests:** `bun run test`, `cargo test` (from `app\src-tauri`), and the
-  end-to-end suite (`bun run e2e --spec ./e2e/specs/features/windows-platform.e2e.ts`)
-  all run on Windows.
+- **Tests:** `bun run test`, `cargo test` (from `app\src-tauri`), and targeted
+  end-to-end specs (for example `bun run e2e --spec ./e2e/specs/features/windows-platform.e2e.ts`)
+  run on Windows; the full end-to-end suite has not been run there yet.
 
 ## Agent setup playbook
 

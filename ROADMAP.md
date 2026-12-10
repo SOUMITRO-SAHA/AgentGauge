@@ -88,7 +88,7 @@ macOS and Windows (x86_64) are exercised desktop platforms; Linux is not verifie
 - Do not invent usage, model-to-entitlement mappings, reset windows, or costs.
 - A prompt cannot open or restart a provider's usage window; `sendPing` and kickoff consume quota.
 - Do not imply AgentGauge installs or detects placement of the macOS system widget.
-- Do not claim Linux support, or non-macOS widget support, without target-specific evidence. Windows app support (build, tests, e2e, installers) has target-specific evidence; its widget does not exist.
+- Do not claim Linux support, or non-macOS widget support, without target-specific evidence. Windows app support (build, unit tests, targeted e2e specs, installers) has target-specific evidence; the full e2e suite has not been run on Windows, and its widget does not exist.
 - Do not treat connected-plan readers as a complete native OpenCode harness integration.
 - Cloud synchronization and a hosted backend are not currently planned.
 - Do not add features to a locked release silently. Versioned changes require the change-control process in the feature lock.

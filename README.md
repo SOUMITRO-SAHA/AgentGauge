@@ -20,8 +20,9 @@ AgentGauge uses local harness interfaces such as app-server, CLI, ACP, SDK, or R
 ## Install and use on your Mac
 
 **macOS is the primary platform, and Windows (x86_64) is also exercised:**
-the app builds, tests, bundles (NSIS/MSI), and runs its end-to-end suite on
-Windows. Linux is not verified. There is no published Windows installer yet —
+the app builds, tests, bundles (NSIS/MSI), and runs targeted end-to-end
+specs on Windows (the full suite has not been run there yet). Linux is not
+verified. There is no published Windows installer yet —
 build Windows from source (below); the desktop widget and in-app updater remain
 macOS-only (Windows gets a tray widget instead). After you clone or download this project, you can run AgentGauge
 in two ways on macOS:
