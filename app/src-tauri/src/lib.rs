@@ -60,6 +60,14 @@ fn is_service_running() -> bool {
     modules::background::is_service_running()
 }
 
+/// Whether the GUI process itself must tick opted-in kickoffs: only when
+/// no external service owns the schedule and a schedule store exists.
+/// With an external service, its loop owns the tick and a second ticker
+/// in the GUI could double-fire a due kickoff.
+fn gui_kickoff_ticker_enabled(external_service: bool, kickoff_available: bool) -> bool {
+    !external_service && kickoff_available
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("background-service") {
@@ -167,7 +175,8 @@ pub fn run() {
                 let store = AutomationStore::new(Arc::clone(&database))
                     .with_legacy(data_dir.clone().map(|dir| dir.join("automation.json")));
                 let mut runner = AutomationRunner::new(Arc::clone(&registry)).with_store(store);
-                if modules::background::agent::external_service_available() {
+                let external_service = modules::background::agent::external_service_available();
+                if external_service {
                     runner = runner.with_external_service();
                 }
                 // Every monitor reading also feeds the kickoff schedule, so
@@ -191,6 +200,31 @@ pub fn run() {
                 // resident service owns the polling threads.
                 let runner = Arc::new(runner);
                 runner.resume_persisted();
+                if gui_kickoff_ticker_enabled(external_service, kickoff_shared.is_some()) {
+                    if let Some(kickoff) = kickoff_shared.clone() {
+                        let tick_registry = Arc::clone(&registry);
+                        let _ = std::thread::Builder::new()
+                            .name("agentgauge-gui-kickoff".to_string())
+                            .spawn(move || loop {
+                                let now = crate::shared::clock::Clock::now_ms(
+                                    &crate::shared::clock::SystemClock,
+                                );
+                                let kick =
+                                    |kind: crate::shared::domain::ProviderKind,
+                                     prompt: &str,
+                                     model: Option<&str>,
+                                     effort: Option<&str>| {
+                                        tick_registry.kickoff(kind, prompt, model, effort)
+                                    };
+                                if let Err(error) =
+                                    modules::kickoff::worker::tick(&kickoff, now, &kick)
+                                {
+                                    log::error!("GUI kickoff tick failed: {}", error.message);
+                                }
+                                std::thread::sleep(std::time::Duration::from_secs(30));
+                            });
+                    }
+                }
                 runner
             };
 
@@ -388,5 +422,18 @@ fn run_background_service() -> i32 {
             }
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gui_kickoff_ticker_enabled;
+
+    #[test]
+    fn the_gui_kickoff_ticker_runs_only_without_an_external_service() {
+        assert!(gui_kickoff_ticker_enabled(false, true));
+        assert!(!gui_kickoff_ticker_enabled(true, true));
+        assert!(!gui_kickoff_ticker_enabled(false, false));
+        assert!(!gui_kickoff_ticker_enabled(true, false));
     }
 }
