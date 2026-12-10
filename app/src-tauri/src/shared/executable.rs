@@ -102,7 +102,10 @@ pub fn resolve(executable: &str, override_variable: &str) -> Option<ResolvedExec
 /// and may coexist in different PATH locations, so search order alone
 /// does not guarantee the current major wins. Probing only happens when
 /// more than one candidate file exists; with zero or one the answer is
-/// the same as [`resolve`] without spawning anything.
+/// the same as [`resolve`] without spawning anything. The probed choice
+/// is cached against the exact candidate path set, so a binary installed
+/// while the app runs (a new candidate path) re-probes instead of serving
+/// the stale choice, while an unchanged set never re-spawns `--version`.
 pub fn resolve_preferring_major(
     executable: &str,
     override_variable: &str,
@@ -112,13 +115,71 @@ pub fn resolve_preferring_major(
     if candidates.len() <= 1 {
         return candidates.into_iter().next();
     }
+    let candidate_paths: Vec<PathBuf> = candidates
+        .iter()
+        .map(|candidate| candidate.path().to_path_buf())
+        .collect();
+    {
+        let cache = MAJOR_RESOLUTION_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = cached_major_index(
+            cache.as_ref(),
+            executable,
+            override_variable,
+            minimum_major,
+            &candidate_paths,
+        ) {
+            return candidates.into_iter().nth(index);
+        }
+    }
     let majors: Vec<Option<u32>> = candidates.iter().map(probe_version_major).collect();
     let index = preferred_index(&majors, minimum_major);
+    {
+        let mut cache = MAJOR_RESOLUTION_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some(MajorResolutionCacheEntry {
+            executable: executable.to_string(),
+            override_variable: override_variable.to_string(),
+            minimum_major,
+            candidate_paths,
+            index,
+        });
+    }
     candidates.into_iter().nth(index)
+}
+
+struct MajorResolutionCacheEntry {
+    executable: String,
+    override_variable: String,
+    minimum_major: u32,
+    candidate_paths: Vec<PathBuf>,
+    index: usize,
+}
+
+static MAJOR_RESOLUTION_CACHE: std::sync::Mutex<Option<MajorResolutionCacheEntry>> =
+    std::sync::Mutex::new(None);
+
+fn cached_major_index(
+    entry: Option<&MajorResolutionCacheEntry>,
+    executable: &str,
+    override_variable: &str,
+    minimum_major: u32,
+    candidate_paths: &[PathBuf],
+) -> Option<usize> {
+    let entry = entry?;
+    (entry.executable == executable
+        && entry.override_variable == override_variable
+        && entry.minimum_major == minimum_major
+        && entry.candidate_paths == candidate_paths)
+        .then_some(entry.index)
 }
 
 fn probe_version_major(candidate: &ResolvedExecutable) -> Option<u32> {
     use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
     let mut child = candidate
         .command()
@@ -128,24 +189,34 @@ fn probe_version_major(candidate: &ResolvedExecutable) -> Option<u32> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        let _ = sender.send(text);
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
             }
-            _ => {
-                let _ = child.kill();
-                return None;
-            }
+            _ => break None,
         }
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
     };
     if !status.success() {
         return None;
     }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    // Bounded: a descendant still holding the pipe open after our child
+    // exits must not hang the probe; the reader thread is detached.
+    let text = receiver.recv_timeout(Duration::from_millis(500)).ok()?;
     major_of_version_output(&text)
 }
 
@@ -754,6 +825,75 @@ mod tests {
             .permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).expect("make fixture executable");
+    }
+
+    #[test]
+    fn a_banner_larger_than_the_pipe_buffer_still_parses_its_major() {
+        let fixture = Fixture::new("probe-large-banner");
+        let path = fixture.home().join("opencode");
+        executable_with_contents(
+            &path,
+            "#!/bin/sh\nhead -c 16000000 /dev/zero | tr '\\0' 'x'; echo; echo 'opencode 2.4.6'\n",
+        );
+        let candidate = ResolvedExecutable {
+            path,
+            search_path: std::env::var_os("PATH").unwrap_or_default(),
+        };
+
+        assert_eq!(super::probe_version_major(&candidate), Some(2));
+    }
+
+    #[test]
+    fn a_cached_major_resolution_only_applies_to_the_same_candidate_set() {
+        let entry = super::MajorResolutionCacheEntry {
+            executable: "opencode".to_string(),
+            override_variable: "AGENTGAUGE_OPENCODE_PATH".to_string(),
+            minimum_major: 2,
+            candidate_paths: vec![PathBuf::from("/a/opencode"), PathBuf::from("/b/opencode")],
+            index: 1,
+        };
+        let same = vec![PathBuf::from("/a/opencode"), PathBuf::from("/b/opencode")];
+
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                2,
+                &same
+            ),
+            Some(1)
+        );
+
+        let with_a_new_candidate = vec![
+            PathBuf::from("/a/opencode"),
+            PathBuf::from("/b/opencode"),
+            PathBuf::from("/c/opencode"),
+        ];
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                2,
+                &with_a_new_candidate
+            ),
+            None
+        );
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                3,
+                &same
+            ),
+            None
+        );
+        assert_eq!(
+            super::cached_major_index(None, "opencode", "AGENTGAUGE_OPENCODE_PATH", 2, &same),
+            None
+        );
     }
 
     #[test]

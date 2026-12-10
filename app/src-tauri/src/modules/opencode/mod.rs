@@ -442,18 +442,16 @@ fn parse_model_listing(output: &str) -> Vec<OpenCodeModel> {
         .collect()
 }
 
-/// The OpenCode binary this process uses, resolved once: a v2 binary
-/// when one is present anywhere on the search path, else the first
-/// candidate in plain resolution order (v1). Both lines install as
-/// `opencode`, so PATH order alone cannot express the preference.
+/// The OpenCode binary this process uses: a v2 binary when one is
+/// present anywhere on the search path, else the first candidate in
+/// plain resolution order (v1). Both lines install as `opencode`, so
+/// PATH order alone cannot express the preference. The version probe
+/// behind the preference is cached against the candidate set inside
+/// [`executable::resolve_preferring_major`], so an OpenCode installed
+/// while the app runs is picked up without re-spawning `--version` on
+/// every call.
 fn resolve_opencode() -> Option<executable::ResolvedExecutable> {
-    static RESOLVED: std::sync::OnceLock<Option<executable::ResolvedExecutable>> =
-        std::sync::OnceLock::new();
-    RESOLVED
-        .get_or_init(|| {
-            executable::resolve_preferring_major(OPENCODE_EXECUTABLE, "AGENTGAUGE_OPENCODE_PATH", 2)
-        })
-        .clone()
+    executable::resolve_preferring_major(OPENCODE_EXECUTABLE, "AGENTGAUGE_OPENCODE_PATH", 2)
 }
 
 fn run_capture(args: &[&str], timeout: Duration) -> Result<String, Error> {
