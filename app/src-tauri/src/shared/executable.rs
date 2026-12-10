@@ -103,9 +103,10 @@ pub fn resolve(executable: &str, override_variable: &str) -> Option<ResolvedExec
 /// does not guarantee the current major wins. Probing only happens when
 /// more than one candidate file exists; with zero or one the answer is
 /// the same as [`resolve`] without spawning anything. The probed choice
-/// is cached against the exact candidate path set, so a binary installed
-/// while the app runs (a new candidate path) re-probes instead of serving
-/// the stale choice, while an unchanged set never re-spawns `--version`.
+/// is cached against the exact candidate fingerprints (path, length,
+/// modification time), so a binary installed or upgraded in place while
+/// the app runs re-probes instead of serving the stale choice, while
+/// unchanged candidates never re-spawn `--version`.
 pub fn resolve_preferring_major(
     executable: &str,
     override_variable: &str,
@@ -115,10 +116,7 @@ pub fn resolve_preferring_major(
     if candidates.len() <= 1 {
         return candidates.into_iter().next();
     }
-    let candidate_paths: Vec<PathBuf> = candidates
-        .iter()
-        .map(|candidate| candidate.path().to_path_buf())
-        .collect();
+    let fingerprints = candidate_fingerprints(&candidates);
     {
         let cache = MAJOR_RESOLUTION_CACHE
             .lock()
@@ -128,7 +126,7 @@ pub fn resolve_preferring_major(
             executable,
             override_variable,
             minimum_major,
-            &candidate_paths,
+            &fingerprints,
         ) {
             return candidates.into_iter().nth(index);
         }
@@ -143,18 +141,43 @@ pub fn resolve_preferring_major(
             executable: executable.to_string(),
             override_variable: override_variable.to_string(),
             minimum_major,
-            candidate_paths,
+            candidates: fingerprints,
             index,
         });
     }
     candidates.into_iter().nth(index)
 }
 
+/// Identity of one candidate file for cache purposes: its path plus the
+/// metadata an in-place upgrade changes. A binary replaced at the same
+/// path (the usual install-in-place upgrade) therefore misses the cache
+/// and re-probes instead of serving the stale major choice.
+#[derive(PartialEq, Eq)]
+struct CandidateFingerprint {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn candidate_fingerprints(candidates: &[ResolvedExecutable]) -> Vec<CandidateFingerprint> {
+    candidates
+        .iter()
+        .map(|candidate| {
+            let metadata = std::fs::metadata(candidate.path()).ok();
+            CandidateFingerprint {
+                path: candidate.path().to_path_buf(),
+                len: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+                modified: metadata.and_then(|meta| meta.modified().ok()),
+            }
+        })
+        .collect()
+}
+
 struct MajorResolutionCacheEntry {
     executable: String,
     override_variable: String,
     minimum_major: u32,
-    candidate_paths: Vec<PathBuf>,
+    candidates: Vec<CandidateFingerprint>,
     index: usize,
 }
 
@@ -166,13 +189,13 @@ fn cached_major_index(
     executable: &str,
     override_variable: &str,
     minimum_major: u32,
-    candidate_paths: &[PathBuf],
+    candidates: &[CandidateFingerprint],
 ) -> Option<usize> {
     let entry = entry?;
     (entry.executable == executable
         && entry.override_variable == override_variable
         && entry.minimum_major == minimum_major
-        && entry.candidate_paths == candidate_paths)
+        && entry.candidates == candidates)
         .then_some(entry.index)
 }
 
@@ -192,8 +215,24 @@ fn probe_version_major(candidate: &ResolvedExecutable) -> Option<u32> {
     let mut stdout = child.stdout.take()?;
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
+        // Drain to EOF so the child never blocks on a full pipe, but
+        // retain only a bounded prefix: a `--version` banner is one
+        // line, and a candidate spewing endlessly must not grow memory
+        // without limit during the probe window.
+        const MAX_RETAINED_BYTES: usize = 64 * 1024;
         let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if text.len() < MAX_RETAINED_BYTES {
+                        let keep = (MAX_RETAINED_BYTES - text.len()).min(n);
+                        text.push_str(&String::from_utf8_lossy(&chunk[..keep]));
+                    }
+                }
+            }
+        }
         let _ = sender.send(text);
     });
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -833,7 +872,7 @@ mod tests {
         let path = fixture.home().join("opencode");
         executable_with_contents(
             &path,
-            "#!/bin/sh\nhead -c 16000000 /dev/zero | tr '\\0' 'x'; echo; echo 'opencode 2.4.6'\n",
+            "#!/bin/sh\necho 'opencode 2.4.6'; head -c 16000000 /dev/zero\n",
         );
         let candidate = ResolvedExecutable {
             path,
@@ -845,14 +884,28 @@ mod tests {
 
     #[test]
     fn a_cached_major_resolution_only_applies_to_the_same_candidate_set() {
+        fn fingerprint(path: &str, len: u64) -> super::CandidateFingerprint {
+            super::CandidateFingerprint {
+                path: PathBuf::from(path),
+                len,
+                modified: None,
+            }
+        }
+
         let entry = super::MajorResolutionCacheEntry {
             executable: "opencode".to_string(),
             override_variable: "AGENTGAUGE_OPENCODE_PATH".to_string(),
             minimum_major: 2,
-            candidate_paths: vec![PathBuf::from("/a/opencode"), PathBuf::from("/b/opencode")],
+            candidates: vec![
+                fingerprint("/a/opencode", 10),
+                fingerprint("/b/opencode", 20),
+            ],
             index: 1,
         };
-        let same = vec![PathBuf::from("/a/opencode"), PathBuf::from("/b/opencode")];
+        let same = vec![
+            fingerprint("/a/opencode", 10),
+            fingerprint("/b/opencode", 20),
+        ];
 
         assert_eq!(
             super::cached_major_index(
@@ -866,9 +919,9 @@ mod tests {
         );
 
         let with_a_new_candidate = vec![
-            PathBuf::from("/a/opencode"),
-            PathBuf::from("/b/opencode"),
-            PathBuf::from("/c/opencode"),
+            fingerprint("/a/opencode", 10),
+            fingerprint("/b/opencode", 20),
+            fingerprint("/c/opencode", 30),
         ];
         assert_eq!(
             super::cached_major_index(
@@ -877,6 +930,21 @@ mod tests {
                 "AGENTGAUGE_OPENCODE_PATH",
                 2,
                 &with_a_new_candidate
+            ),
+            None
+        );
+
+        let upgraded_in_place = vec![
+            fingerprint("/a/opencode", 10),
+            fingerprint("/b/opencode", 21),
+        ];
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                2,
+                &upgraded_in_place
             ),
             None
         );
