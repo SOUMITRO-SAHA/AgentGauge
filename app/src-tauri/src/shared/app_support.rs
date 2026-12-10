@@ -12,13 +12,24 @@ static MIGRATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 ///
 /// `HOME` is the Unix answer; a Windows GUI process inherits `USERPROFILE`
 /// instead and usually has no `HOME` at all, so both names are read, in that
-/// order. Only an absolute, non-empty value counts — a relative or empty
-/// home would scatter stores under whatever directory the app launched from.
+/// order. Only an absolute value counts — a relative or empty home would
+/// scatter stores under whatever directory the app launched from — and an
+/// unusable `HOME` falls through to `USERPROFILE` rather than reporting no
+/// home at all (a shell-launched Windows process can carry a POSIX-style
+/// `HOME` that is not an absolute Windows path).
 pub fn home_directory() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    first_absolute_home(
+        ["HOME", "USERPROFILE"]
+            .into_iter()
+            .filter_map(std::env::var_os),
+    )
+}
+
+fn first_absolute_home(values: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
+    values
+        .into_iter()
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
+        .find(|path| path.is_absolute())
 }
 
 /// The platform's application-data root for a given home directory.
@@ -142,6 +153,26 @@ mod tests {
             .expect("clock")
             .as_nanos();
         std::env::temp_dir().join(format!("agentgauge-app-support-{stamp}"))
+    }
+
+    #[test]
+    fn an_unusable_first_home_value_falls_through_to_the_next() {
+        let absolute = std::env::current_dir().expect("current directory is absolute");
+        assert!(absolute.is_absolute());
+
+        assert_eq!(
+            first_absolute_home([
+                OsString::from("relative/home"),
+                absolute.clone().into_os_string()
+            ]),
+            Some(absolute.clone())
+        );
+        assert_eq!(
+            first_absolute_home([OsString::new(), absolute.clone().into_os_string()]),
+            Some(absolute.clone())
+        );
+        assert_eq!(first_absolute_home([OsString::from("relative/home")]), None);
+        assert_eq!(first_absolute_home([] as [OsString; 0]), None);
     }
 
     #[test]
