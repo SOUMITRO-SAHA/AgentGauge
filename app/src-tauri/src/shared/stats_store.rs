@@ -169,7 +169,7 @@ impl ReadingInput {
             .iter()
             .filter_map(|bucket| {
                 let tokens = bucket.tokens?;
-                if clock::is_day_key(&bucket.start_date) {
+                if clock::day_start_ms(&bucket.start_date).is_some() {
                     Some(DayStat {
                         day: bucket.start_date.clone(),
                         tokens,
@@ -183,7 +183,7 @@ impl ReadingInput {
         input.model_days = usage
             .model_daily_usage
             .iter()
-            .filter(|model_day| clock::is_day_key(&model_day.day))
+            .filter(|model_day| clock::day_start_ms(&model_day.day).is_some())
             .map(|model_day| ModelDayStat {
                 day: model_day.day.clone(),
                 model_id: model_day.model_id.clone(),
@@ -211,7 +211,7 @@ impl ReadingInput {
         input.days = usage
             .days
             .iter()
-            .filter(|day| clock::is_day_key(&day.day))
+            .filter(|day| clock::day_start_ms(&day.day).is_some())
             .map(|day| DayStat {
                 day: day.day.clone(),
                 tokens: day.tokens,
@@ -221,7 +221,7 @@ impl ReadingInput {
         input.model_days = usage
             .model_days
             .iter()
-            .filter(|model_day| clock::is_day_key(&model_day.day))
+            .filter(|model_day| clock::day_start_ms(&model_day.day).is_some())
             .map(|model_day| ModelDayStat {
                 day: model_day.day.clone(),
                 model_id: model_day.id.clone(),
@@ -232,7 +232,7 @@ impl ReadingInput {
         input.session_days = usage
             .session_days
             .iter()
-            .filter(|session_day| clock::is_day_key(&session_day.day))
+            .filter(|session_day| clock::day_start_ms(&session_day.day).is_some())
             .map(|session_day| SessionDayStat {
                 day: session_day.day.clone(),
                 sessions: session_day.sessions,
@@ -395,11 +395,12 @@ impl StatsStore {
         // for a day this very write is about to delete.
         let floor = retention_floor(input.fetched_at);
         prune(&txn, &floor)?;
-        let coverage = record_coverage(&txn, &input)?;
+        refresh_coverage_bounds(&txn)?;
+        record_coverage(&txn, &input)?;
 
         txn.commit()
             .map_err(|err| storage_error("Could not store usage stats", err))?;
-        Ok(coverage)
+        read_coverage(&conn, input.provider, input.source)
     }
 
     /// Stores one provider account reading, or nothing when it reported no
@@ -445,11 +446,18 @@ impl StatsStore {
         from: &str,
         to: &str,
     ) -> Result<RangeReport, Error> {
-        let conn = self.database.lock();
+        // One deferred transaction for the whole report: the headless
+        // service is another process on the same file, and without a
+        // snapshot its commits could land between these SELECTs and tear
+        // one report across two generations of rows.
+        let mut conn = self.database.lock();
+        let txn = conn
+            .transaction()
+            .map_err(|err| storage_error("Could not read usage stats", err))?;
         let key = rusqlite::params![provider.as_str(), source.as_str(), from, to,];
 
         let mut days = query_rows(
-            &conn,
+            &txn,
             "SELECT day, tokens, requests, prompt_tokens, cached_tokens, output_tokens
              FROM stats_day
              WHERE provider = ?1 AND source = ?2 AND day >= ?3 AND day <= ?4
@@ -469,7 +477,7 @@ impl StatsStore {
         )?;
 
         let sessions = query_rows(
-            &conn,
+            &txn,
             "SELECT day, sessions FROM stats_session_day
              WHERE provider = ?1 AND source = ?2 AND day >= ?3 AND day <= ?4",
             key,
@@ -481,7 +489,7 @@ impl StatsStore {
         }
 
         let model_days = query_rows(
-            &conn,
+            &txn,
             "SELECT day, model_id, tokens, requests
              FROM stats_model_day
              WHERE provider = ?1 AND source = ?2 AND day >= ?3 AND day <= ?4
@@ -498,8 +506,9 @@ impl StatsStore {
         )?;
 
         let models = query_rows(
-            &conn,
-            "SELECT model_id, SUM(tokens), SUM(requests)
+            &txn,
+            "SELECT model_id, SUM(tokens),
+                    CASE WHEN COUNT(requests) < COUNT(*) THEN NULL ELSE SUM(requests) END
              FROM stats_model_day
              WHERE provider = ?1 AND source = ?2 AND day >= ?3 AND day <= ?4
              GROUP BY model_id
@@ -514,8 +523,10 @@ impl StatsStore {
             },
         )?;
 
-        let totals = aggregate(&days);
-        let coverage = read_coverage(&conn, provider, source)?;
+        let totals = aggregate(&days, &sessions);
+        let coverage = read_coverage(&txn, provider, source)?;
+        txn.commit()
+            .map_err(|err| storage_error("Could not read usage stats", err))?;
 
         Ok(RangeReport {
             provider,
@@ -592,7 +603,22 @@ fn read_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
 fn read_opt_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<u64>> {
     Ok(row
         .get::<_, Option<i64>>(index)?
-        .map(|value| u64::try_from(value).unwrap_or(0)))
+        .map(|value| u64::try_from(value).ok())
+        .flatten())
+}
+
+/// A counter as the database stores it, or a refusal when it cannot be one.
+///
+/// Counters are `u64` in Rust and `INTEGER` in SQLite; an unchecked cast
+/// would wrap past `i64::MAX` into a negative that reads back as a fabricated
+/// zero. Refusing the whole reading keeps that from ever being stored.
+fn checked_i64(value: u64) -> Result<i64, Error> {
+    i64::try_from(value)
+        .map_err(|_| Error::storage("A stored usage figure exceeds the database range."))
+}
+
+fn checked_opt_i64(value: Option<u64>) -> Result<Option<i64>, Error> {
+    value.map(checked_i64).transpose()
 }
 
 fn upsert_day(
@@ -601,25 +627,30 @@ fn upsert_day(
     source: StatsSource,
     day: &DayStat,
 ) -> Result<(), Error> {
+    let tokens = checked_i64(day.tokens)?;
+    let requests = checked_opt_i64(day.requests)?;
+    let prompt_tokens = checked_opt_i64(day.prompt_tokens)?;
+    let cached_tokens = checked_opt_i64(day.cached_tokens)?;
+    let output_tokens = checked_opt_i64(day.output_tokens)?;
     txn.execute(
         "INSERT INTO stats_day
              (provider, source, day, tokens, requests, prompt_tokens, cached_tokens, output_tokens)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(provider, source, day) DO UPDATE SET
              tokens = excluded.tokens,
-             requests = excluded.requests,
-             prompt_tokens = excluded.prompt_tokens,
-             cached_tokens = excluded.cached_tokens,
-             output_tokens = excluded.output_tokens",
+             requests = COALESCE(excluded.requests, requests),
+             prompt_tokens = COALESCE(excluded.prompt_tokens, prompt_tokens),
+             cached_tokens = COALESCE(excluded.cached_tokens, cached_tokens),
+             output_tokens = COALESCE(excluded.output_tokens, output_tokens)",
         rusqlite::params![
             provider.as_str(),
             source.as_str(),
             day.day,
-            day.tokens as i64,
-            day.requests.map(|value| value as i64),
-            day.prompt_tokens.map(|value| value as i64),
-            day.cached_tokens.map(|value| value as i64),
-            day.output_tokens.map(|value| value as i64),
+            tokens,
+            requests,
+            prompt_tokens,
+            cached_tokens,
+            output_tokens,
         ],
     )
     .map_err(|err| storage_error("Could not store usage stats", err))?;
@@ -632,19 +663,21 @@ fn upsert_model_day(
     source: StatsSource,
     day: &ModelDayStat,
 ) -> Result<(), Error> {
+    let tokens = checked_i64(day.tokens)?;
+    let requests = checked_opt_i64(day.requests)?;
     txn.execute(
         "INSERT INTO stats_model_day (provider, source, day, model_id, tokens, requests)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(provider, source, day, model_id) DO UPDATE SET
              tokens = excluded.tokens,
-             requests = excluded.requests",
+             requests = COALESCE(excluded.requests, requests)",
         rusqlite::params![
             provider.as_str(),
             source.as_str(),
             day.day,
             day.model_id,
-            day.tokens as i64,
-            day.requests.map(|value| value as i64),
+            tokens,
+            requests,
         ],
     )
     .map_err(|err| storage_error("Could not store usage stats", err))?;
@@ -657,16 +690,12 @@ fn upsert_session_day(
     source: StatsSource,
     day: &SessionDayStat,
 ) -> Result<(), Error> {
+    let sessions = checked_i64(day.sessions)?;
     txn.execute(
         "INSERT INTO stats_session_day (provider, source, day, sessions)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(provider, source, day) DO UPDATE SET sessions = excluded.sessions",
-        rusqlite::params![
-            provider.as_str(),
-            source.as_str(),
-            day.day,
-            day.sessions as i64,
-        ],
+        rusqlite::params![provider.as_str(), source.as_str(), day.day, sessions,],
     )
     .map_err(|err| storage_error("Could not store usage stats", err))?;
     Ok(())
@@ -677,16 +706,56 @@ fn upsert_session_day(
 /// `first_day` and `last_day` are re-read from the rows themselves rather than
 /// accumulated from what arrived, so coverage cannot drift away from the data
 /// even if a fetch is partial or out of order.
+/// The oldest and newest day stored for one provider and lens, across every
+/// series — a lens holding only sessions or only model rows still has bounds.
+fn coverage_bounds(
+    conn: &Connection,
+    provider: &str,
+    source: &str,
+) -> Result<(Option<String>, Option<String>), Error> {
+    conn.query_row(
+        "SELECT MIN(day), MAX(day) FROM (
+             SELECT day FROM stats_day WHERE provider = ?1 AND source = ?2
+             UNION ALL SELECT day FROM stats_session_day WHERE provider = ?1 AND source = ?2
+             UNION ALL SELECT day FROM stats_model_day WHERE provider = ?1 AND source = ?2
+         )",
+        rusqlite::params![provider, source],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(|err| storage_error("Could not read usage stats", err))
+}
+
+/// Recomputes every lens's bounds after a prune, in the same transaction.
+///
+/// Pruning is global, coverage rows are per-lens: without this, a lens whose
+/// provider is down keeps pointing at days the prune just deleted.
+fn refresh_coverage_bounds(txn: &Connection) -> Result<(), Error> {
+    let lenses: Vec<(String, String)> = {
+        let mut statement = txn
+            .prepare("SELECT provider, source FROM stats_coverage")
+            .map_err(|err| storage_error("Could not store usage stats", err))?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|err| storage_error("Could not store usage stats", err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| storage_error("Could not store usage stats", err))?
+    };
+    for (provider, source) in &lenses {
+        let (first_day, last_day) = coverage_bounds(txn, provider, source)?;
+        txn.execute(
+            "UPDATE stats_coverage SET first_day = ?3, last_day = ?4
+             WHERE provider = ?1 AND source = ?2",
+            rusqlite::params![provider, source, first_day, last_day],
+        )
+        .map_err(|err| storage_error("Could not store usage stats", err))?;
+    }
+    Ok(())
+}
+
 fn record_coverage(txn: &Connection, input: &ReadingInput) -> Result<Coverage, Error> {
     let provider = input.provider.as_str();
     let source = input.source.as_str();
-    let (first_day, last_day): (Option<String>, Option<String>) = txn
-        .query_row(
-            "SELECT MIN(day), MAX(day) FROM stats_day WHERE provider = ?1 AND source = ?2",
-            rusqlite::params![provider, source],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|err| storage_error("Could not store usage stats", err))?;
+    let (first_day, last_day) = coverage_bounds(txn, provider, source)?;
 
     // One day before the oldest stored day is the next thing worth fetching.
     // Clamped at the retention floor so the cursor can never ask for a day that
@@ -730,9 +799,12 @@ fn record_coverage(txn: &Connection, input: &ReadingInput) -> Result<Coverage, E
              headline_tokens = COALESCE(excluded.headline_tokens, headline_tokens),
              headline_requests = COALESCE(excluded.headline_requests, headline_requests),
              window_days = COALESCE(excluded.window_days, window_days),
-             window_prompt_tokens = COALESCE(excluded.window_prompt_tokens, window_prompt_tokens),
-             window_cached_tokens = COALESCE(excluded.window_cached_tokens, window_cached_tokens),
-             window_hit_rate = COALESCE(excluded.window_hit_rate, window_hit_rate)",
+             window_prompt_tokens = CASE WHEN excluded.window_prompt_tokens IS NOT NULL
+                 THEN excluded.window_prompt_tokens ELSE window_prompt_tokens END,
+             window_cached_tokens = CASE WHEN excluded.window_prompt_tokens IS NOT NULL
+                 THEN excluded.window_cached_tokens ELSE window_cached_tokens END,
+             window_hit_rate = CASE WHEN excluded.window_prompt_tokens IS NOT NULL
+                 THEN excluded.window_hit_rate ELSE window_hit_rate END",
         rusqlite::params![
             provider,
             source,
@@ -740,11 +812,11 @@ fn record_coverage(txn: &Connection, input: &ReadingInput) -> Result<Coverage, E
             first_day,
             last_day,
             backfill_cursor,
-            input.headline_tokens.map(|value| value as i64),
-            input.headline_requests.map(|value| value as i64),
-            input.window_days.map(|value| value as i64),
-            input.window_prompt_tokens.map(|value| value as i64),
-            input.window_cached_tokens.map(|value| value as i64),
+            checked_opt_i64(input.headline_tokens)?,
+            checked_opt_i64(input.headline_requests)?,
+            checked_opt_i64(input.window_days)?,
+            checked_opt_i64(input.window_prompt_tokens)?,
+            checked_opt_i64(input.window_cached_tokens)?,
             input.window_hit_rate,
         ],
     )
@@ -771,27 +843,10 @@ fn retention_floor(now_ms: i64) -> String {
     clock::utc_day_offset(now_ms, RETENTION_DAYS)
 }
 
-/// Epoch ms for a `YYYY-MM-DD` day, or none when the value is not a day this
-/// build accepts.
+/// Epoch ms for a `YYYY-MM-DD` day, or none when the value is not a real
+/// calendar day this build accepts.
 fn parse_day_ms(day: &str) -> Option<i64> {
-    if !clock::is_day_key(day) {
-        return None;
-    }
-    let year: i64 = day[0..4].parse().ok()?;
-    let month: i64 = day[5..7].parse().ok()?;
-    let date: i64 = day[8..10].parse().ok()?;
-    Some(day_from_civil(year, month, date) * 86_400_000)
-}
-
-/// Civil-to-days, the inverse of [`clock::utc_day`]'s days-to-civil.
-fn day_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    clock::day_start_ms(day)
 }
 
 /// Drops every row older than `floor`, for every provider and lens.
@@ -844,20 +899,39 @@ fn read_coverage(
 /// Totals for a range, from the rows already fetched.
 ///
 /// The rows are in range by construction, so this sums the range and nothing
-/// else. A counter is `Some` only when **every** day in the range reported it:
+/// else. A counter is `Some` only when **every** stored day reported it:
 /// summing a partly-reported column would present unreported days as zero usage,
 /// which is the one answer a usage figure must never give. An empty range
 /// reports `None` for the same reason — no rows is not the same as no usage.
-fn aggregate(days: &[DayRow]) -> RangeTotals {
-    if days.is_empty() {
+fn aggregate(days: &[DayRow], sessions: &BTreeMap<String, u64>) -> RangeTotals {
+    if days.is_empty() && sessions.is_empty() {
         return RangeTotals::default();
     }
+    // Sessions are totalled over their own day universe — token days plus
+    // session-only days — under the same all-or-none rule: a session count
+    // over days that partly reported is unreported, not a partial sum. A
+    // session-only lens (Antigravity) therefore still totals its sessions
+    // while its token counters stay unreported.
+    let session_days: std::collections::BTreeSet<&str> = days
+        .iter()
+        .map(|day| day.day.as_str())
+        .chain(sessions.keys().map(String::as_str))
+        .collect();
+    let sessions_total = if session_days.iter().all(|day| sessions.contains_key(*day)) {
+        Some(
+            sessions
+                .values()
+                .fold(0u64, |sum, count| sum.saturating_add(*count)),
+        )
+    } else {
+        None
+    };
     RangeTotals {
         tokens: days
             .iter()
             .fold(0u64, |sum, day| sum.saturating_add(day.tokens)),
         requests: sum_reported(days.iter().map(|day| day.requests)),
-        sessions: sum_reported(days.iter().map(|day| day.sessions)),
+        sessions: sessions_total,
         peak_daily_tokens: days.iter().map(|day| day.tokens).max(),
         prompt_tokens: sum_reported(days.iter().map(|day| day.prompt_tokens)),
         cached_tokens: sum_reported(days.iter().map(|day| day.cached_tokens)),
@@ -1267,9 +1341,14 @@ mod tests {
                 ..ReadingInput::new(ProviderKind::Codex, StatsSource::Account, NOW)
             })
             .expect("stores");
-        store
+        let returned = store
             .record(reading(ProviderKind::Codex, &[("2026-10-13", 2_000)]))
             .expect("stores again");
+        assert_eq!(
+            returned.headline_tokens,
+            Some(2_947_664_271),
+            "the returned coverage is the stored coverage, merged"
+        );
 
         let coverage = store
             .coverage(ProviderKind::Codex, StatsSource::Account)
@@ -1485,6 +1564,10 @@ mod tests {
                     start_date: "not-a-day".to_string(),
                     tokens: Some(9),
                 },
+                DailyUsageBucket {
+                    start_date: "2026-02-30".to_string(),
+                    tokens: Some(9),
+                },
             ],
             models: Vec::new(),
             model_daily_usage: vec![ModelDayUsage {
@@ -1567,6 +1650,19 @@ mod tests {
         assert_eq!(report.days[1].tokens, 250);
         assert_eq!(report.model_days.len(), 1);
         assert_eq!(report.model_days[0].tokens, 60);
+
+        let february = store
+            .range(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                "2026-02-01",
+                "2026-02-28",
+            )
+            .expect("reads february");
+        assert!(
+            february.days.is_empty(),
+            "a bucket dated a day that does not exist stores nothing"
+        );
     }
 
     #[test]
@@ -1716,6 +1812,180 @@ mod tests {
             Some("2026-04-12"),
             "a fresh record must not undo empty-span progress"
         );
+    }
+
+    #[test]
+    fn session_only_days_are_visible_in_totals_and_coverage() {
+        let store = store();
+        store
+            .record(ReadingInput {
+                session_days: vec![
+                    SessionDayStat {
+                        day: "2026-10-12".into(),
+                        sessions: 3,
+                    },
+                    SessionDayStat {
+                        day: "2026-10-13".into(),
+                        sessions: 4,
+                    },
+                ],
+                ..ReadingInput::new(ProviderKind::Antigravity, StatsSource::Local, NOW)
+            })
+            .expect("stores sessions");
+
+        let report = store
+            .range(
+                ProviderKind::Antigravity,
+                StatsSource::Local,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert_eq!(report.totals.sessions, Some(7));
+        assert_eq!(report.coverage.first_day.as_deref(), Some("2026-10-12"));
+        assert_eq!(report.coverage.last_day.as_deref(), Some("2026-10-13"));
+    }
+
+    #[test]
+    fn model_only_days_bound_the_coverage() {
+        let store = store();
+        store
+            .record(ReadingInput {
+                model_days: vec![ModelDayStat {
+                    day: "2026-10-11".into(),
+                    model_id: "glm-5".into(),
+                    tokens: 50,
+                    requests: None,
+                }],
+                ..ReadingInput::new(ProviderKind::Zai, StatsSource::Account, NOW)
+            })
+            .expect("stores model rows");
+
+        let coverage = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads coverage");
+        assert_eq!(coverage.first_day.as_deref(), Some("2026-10-11"));
+    }
+
+    #[test]
+    fn pruning_another_providers_days_refreshes_its_coverage() {
+        let store = store();
+        store
+            .record(ReadingInput {
+                days: vec![day("2026-10-01", 10)],
+                ..ReadingInput::new(ProviderKind::Zai, StatsSource::Account, NOW)
+            })
+            .expect("stores zai");
+        let later = NOW + 800 * 86_400_000;
+        store
+            .record(ReadingInput {
+                days: vec![DayStat {
+                    day: clock::utc_day(later),
+                    tokens: 5,
+                    ..Default::default()
+                }],
+                ..ReadingInput::new(ProviderKind::Codex, StatsSource::Account, later)
+            })
+            .expect("stores codex far later, pruning zai");
+
+        let coverage = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads zai coverage");
+        assert_eq!(
+            coverage.first_day, None,
+            "coverage must not point at a pruned day"
+        );
+    }
+
+    #[test]
+    fn a_cache_reading_without_a_rate_clears_the_stale_one() {
+        let store = store();
+        let cache = |prompt: u64, cached: u64, rate: Option<f64>| ReadingInput {
+            days: vec![day("2026-10-12", 1)],
+            window_prompt_tokens: Some(prompt),
+            window_cached_tokens: Some(cached),
+            window_hit_rate: rate,
+            ..ReadingInput::new(ProviderKind::Zai, StatsSource::Account, NOW)
+        };
+        store.record(cache(1_000, 400, Some(0.4))).expect("stores");
+        store
+            .record(cache(2_000, 1_000, None))
+            .expect("stores again");
+
+        let coverage = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads coverage");
+        assert_eq!(coverage.window_prompt_tokens, Some(2_000));
+        assert_eq!(
+            coverage.window_hit_rate, None,
+            "the rate must describe the counts beside it"
+        );
+    }
+
+    #[test]
+    fn a_partly_reported_model_request_count_stays_unreported_in_totals() {
+        let store = store();
+        let model_day = |day_name: &str, requests: Option<u64>| ModelDayStat {
+            day: day_name.into(),
+            model_id: "glm-5".into(),
+            tokens: 50,
+            requests,
+        };
+        store
+            .record(ReadingInput {
+                model_days: vec![
+                    model_day("2026-10-11", Some(10)),
+                    model_day("2026-10-12", None),
+                ],
+                ..ReadingInput::new(ProviderKind::Zai, StatsSource::Account, NOW)
+            })
+            .expect("stores");
+
+        let report = store
+            .range(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(
+            report.models[0].requests, None,
+            "summing reported days as the total would invent the rest"
+        );
+    }
+
+    #[test]
+    fn a_later_reading_reporting_no_split_preserves_the_stored_one() {
+        let store = store();
+        store
+            .record(ReadingInput {
+                days: vec![DayStat {
+                    day: "2026-10-12".into(),
+                    tokens: 100,
+                    prompt_tokens: Some(80),
+                    cached_tokens: Some(30),
+                    ..Default::default()
+                }],
+                ..ReadingInput::new(ProviderKind::Codex, StatsSource::Account, NOW)
+            })
+            .expect("stores with split");
+        store
+            .record(reading(ProviderKind::Codex, &[("2026-10-12", 120)]))
+            .expect("stores correction without split");
+
+        let report = store
+            .range(
+                ProviderKind::Codex,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert_eq!(report.days[0].tokens, 120);
+        assert_eq!(report.days[0].prompt_tokens, Some(80));
+        assert_eq!(report.days[0].cached_tokens, Some(30));
     }
 
     #[test]

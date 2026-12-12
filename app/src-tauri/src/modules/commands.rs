@@ -569,8 +569,8 @@ fn validate(request: &AppRequest) -> Result<(), Error> {
             ))
         }
         AppRequest::ReadStoredStats { from, to, .. }
-            if !crate::shared::clock::is_day_key(from)
-                || !crate::shared::clock::is_day_key(to)
+            if crate::shared::clock::day_start_ms(from).is_none()
+                || crate::shared::clock::day_start_ms(to).is_none()
                 || from > to =>
         {
             Err(Error::invalid_request(
@@ -693,6 +693,8 @@ mod tests {
             ("2026-10-01", "31/10/2026"),
             ("", "2026-10-31"),
             ("2026-1-1", "2026-10-31"),
+            ("2026-02-30", "2026-10-31"),
+            ("2026-10-01", "2026-02-30"),
         ] {
             assert_eq!(
                 validate(&stored_stats_request(from, to))
