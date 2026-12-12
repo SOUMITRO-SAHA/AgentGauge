@@ -201,17 +201,22 @@ function StoredRangeControls({
 
   const openCustom = (next: boolean) => {
     if (next) {
-      setDraft({
-        from: dateFromDayKey(range.from) ?? undefined,
-        to: dateFromDayKey(range.to) ?? undefined,
-      });
+      // A fresh draft, not the current range carried in: with a selection
+      // already present the picker's first click would complete a range
+      // from the old start instead of beginning the new one.
+      setDraft(undefined);
     }
     setOpen(next);
   };
 
   const pick = (picked: DateRange | undefined) => {
+    // The picker answers a first click on an empty range with
+    // `{ from: day, to: day }`; that is a start, not a chosen range, so it
+    // only completes once a second day has been picked.
+    const completes =
+      picked?.from && picked?.to && dayKeyFromDate(picked.from) !== dayKeyFromDate(picked.to);
     setDraft(picked);
-    if (picked?.from && picked?.to) {
+    if (completes && picked?.from && picked?.to) {
       const from = dayKeyFromDate(picked.from);
       const to = dayKeyFromDate(picked.to);
       onSelect({

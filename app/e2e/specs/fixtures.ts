@@ -2440,6 +2440,28 @@ export async function statsWithZaiAnalytics(): Promise<E2EView | null> {
   });
 }
 
+/**
+ * The Stats view on Z.AI with a stored-history report answering
+ * `readStoredStats`. The report crosses whole; the arm answers it whatever
+ * range the panel asks, so preset switches are asserted through the recorded
+ * dispatch calls rather than through different fixture shapes.
+ */
+export async function statsWithStoredZaiHistory(
+  report: Record<string, unknown>,
+): Promise<E2EView | null> {
+  return boot(
+    {
+      ...zaiAnalyticsFixture(),
+      storedStatsByProvider: { zai: report },
+    },
+    {
+      initialRoute: "home",
+      nudges: [{ view: "stats", control: "stats-reload" }],
+      finalRoute: "stats",
+    },
+  );
+}
+
 function zaiAnalyticsFixture(): DispatchFixtures {
   return {
     visible: false,
