@@ -291,7 +291,7 @@ async function main(): Promise<number> {
       } else if (step.script === "cargo") {
         code = await integrationTests();
       } else if (step.script === "wdio") {
-        code = await runStep("bun", ["run", "e2e"]);
+        code = await runStep("bun", ["run", "scripts/testing/e2e-chunked.ts"]);
       } else if (step.name === "installer scenarios" && !(await installersExist())) {
         console.log("installers missing; building them first (bun run build:win)…");
         await runStep("bun", ["run", "build:win"], { timeout: 45 * 60_000 });

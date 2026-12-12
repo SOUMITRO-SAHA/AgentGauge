@@ -24,7 +24,7 @@
     "test:preflight": "bun run scripts/testing/preflight.ts",
     "test:unit": "vitest run",
     "test:integration": "cd src-tauri && cargo test --features testkit",
-    "test:native": "bun run e2e",
+    "test:native": "bun run scripts/testing/e2e-chunked.ts",
     "test:smoke": "bun run e2e:build && wdio run ./e2e/wdio.conf.ts --spec ./e2e/specs/capabilities.e2e.ts --spec ./e2e/specs/features/navigation.e2e.ts --spec ./e2e/specs/features/dashboard.e2e.ts",
     "test:visual": "bun run e2e:build && wdio run ./e2e/wdio.visual.conf.ts",
     "test:coverage": "bun run scripts/testing/coverage.ts",
