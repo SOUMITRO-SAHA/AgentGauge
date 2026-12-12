@@ -136,11 +136,17 @@ export function StoredRangePanel({
   }, [liveWaiting, refreshStored]);
 
   const refreshStoredRef = useRef(refreshStored);
-  refreshStoredRef.current = refreshStored;
+  const initialStored = useRef(stored);
   const previousToday = useRef(today);
 
   useEffect(() => {
-    refreshStoredRef.current();
+    refreshStoredRef.current = refreshStored;
+  });
+
+  useEffect(() => {
+    if (!AsyncResult.isInitial(initialStored.current)) {
+      refreshStoredRef.current();
+    }
   }, []);
 
   useEffect(() => {

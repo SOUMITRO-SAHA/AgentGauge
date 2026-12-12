@@ -505,23 +505,32 @@ impl StatsStore {
             },
         )?;
 
-        let models = query_rows(
-            &txn,
-            "SELECT model_id, SUM(tokens),
-                    CASE WHEN COUNT(requests) < COUNT(*) THEN NULL ELSE SUM(requests) END
-             FROM stats_model_day
-             WHERE provider = ?1 AND source = ?2 AND day >= ?3 AND day <= ?4
-             GROUP BY model_id
-             ORDER BY SUM(tokens) DESC, model_id",
-            key,
-            |row| {
-                Ok(ModelTotal {
-                    model_id: row.get(0)?,
-                    tokens: read_u64(row, 1)?,
-                    requests: read_opt_u64(row, 2)?,
-                })
-            },
-        )?;
+        // Grouped here from the rows already fetched: a SQL SUM over the
+        // range can overflow SQLite integers on individually-valid rows,
+        // and the all-or-none requests rule reads the same either way.
+        let mut grouped: BTreeMap<String, (u64, Option<u64>)> = BTreeMap::new();
+        for row in &model_days {
+            let entry = grouped.entry(row.model_id.clone()).or_insert((0, Some(0)));
+            entry.0 = entry.0.saturating_add(row.tokens);
+            entry.1 = match (entry.1, row.requests) {
+                (Some(sum), Some(requests)) => Some(sum.saturating_add(requests)),
+                _ => None,
+            };
+        }
+        let mut models: Vec<ModelTotal> = grouped
+            .into_iter()
+            .map(|(model_id, (tokens, requests))| ModelTotal {
+                model_id,
+                tokens,
+                requests,
+            })
+            .collect();
+        models.sort_by(|left, right| {
+            right
+                .tokens
+                .cmp(&left.tokens)
+                .then_with(|| left.model_id.cmp(&right.model_id))
+        });
 
         let totals = aggregate(&days, &sessions);
         let coverage = read_coverage(&txn, provider, source)?;

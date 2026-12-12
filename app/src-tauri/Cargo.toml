@@ -76,5 +76,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Panic stays unwind on purpose: lib.rs contains stats-tick panics with
+# catch_unwind so one bad provider read cannot kill the app or the service.
+# panic = "abort" would silently make that containment dead code in release.
 strip = true
