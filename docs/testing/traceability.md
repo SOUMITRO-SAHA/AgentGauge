@@ -163,11 +163,11 @@ Rust 1.99.1 (pin 1.97.1 resolves), display 1536x864.
 
 | ID | Feature | Source | Platforms | Layer | Test identifiers | Status | Evidence |
 |---|---|---|---|---|---|---|---|
-| ISO-1 | `AGENTGAUGE_DATA_DIR` sandbox (debug builds) | `lib.rs` `resolve_data_dir` | all | e2e + rust | wdio.conf + desktop-session launch; rust tests | Passed | cargo 524 passed |
-| ISO-2 | Release ignores `AGENTGAUGE_DATA_DIR` (prod not redirectable) | `resolve_data_dir` cfg gate | all | release-check | release binary data-dir probe | Pending | release-check |
+| ISO-1 | `AGENTGAUGE_DATA_DIR` sandbox (debug builds) | `lib.rs` `resolve_data_dir` | all | e2e + rust | wdio.conf + desktop-session launch; rust tests | Passed | cargo 524 passed; CLI sessions use fresh sandboxes |
+| ISO-2 | Release ignores `AGENTGAUGE_DATA_DIR` (prod not redirectable) | `resolve_data_dir` cfg gate | all | release-check | release binary data-dir probe | Passed | release-check 4/4: `AGENTGAUGE_DATA_DIR` string absent from the release binary |
 | ISO-3 | Tests never touch live providers (mock boundary) | `fixtures.ts` `__wdio_mocks__` | all | e2e | all specs (capabilities self-test) | Pending | full-suite run |
 | ISO-4 | Desktop-control quota guard refuses `sendPing`/kickoff writes | `desktop-session.ts` | all | unit | quota-guard unit test | Pending | vitest run |
-| ISO-5 | Fixture CLI substitutes for provider CLIs | fixture `.cmd` scripts | win32 | rust + inst | executable fixture tests; installer env | Passed | cargo 524 passed |
+| ISO-5 | Fixture CLI substitutes for provider CLIs | fixture `.cmd` scripts | win32 | rust + inst | executable fixture tests; installer env | Passed | cargo 524 passed; tray fixture `agy-e2e-fixture.cmd` drove synthetic readings |
 | ISO-6 | Kickoff never sends without opt-in (fresh sandbox = off) | `kickoff/mod.rs` | all | rust | default-state tests | Passed | cargo 524 passed |
 
 ## 12. Harness itself
@@ -176,8 +176,11 @@ Rust 1.99.1 (pin 1.97.1 resolves), display 1536x864.
 |---|---|---|---|---|---|---|---|
 | HAR-1 | Harness self-test (screenshots, bridge, mocking, windows) | `capabilities.e2e.ts` | all | e2e | the file | Pending | full-suite run |
 | HAR-2 | Selector/a11y audit spec | `audit.e2e.ts` | all | e2e | the file | Pending | full-suite run |
-| HAR-3 | Desktop-control CLI lifecycle | `desktop-session.ts`, `bin/agentgauge-desktop.ts` | all | manual-scripted | launch→wait→query→click→shot→dispatch→close | Pending | CLI smoke |
+| HAR-3 | Desktop-control CLI lifecycle | `desktop-session.ts`, `bin/agentgauge-desktop.ts` | all | manual-scripted | launch→wait→query→click→shot→dispatch→close | Passed | live run 2026-12-12: launch → onboarding skip → navigate → 117 KB screenshot → dispatch(hello) → close |
 | HAR-4 | Preflight environment validation | `scripts/testing/preflight.ts` | all | script | `test:preflight` | Passed | 14/14 checks 2026-12-12 |
+| HAR-5 | Installers (NSIS isolated + MSI honest-block) | `scripts/testing/installer.ts` | win32 | inst | 13-step scenario | Passed (MSI blocked) | run4 2026-12-12: 12 PASS; MSI blocked by AppSearch INSTALLDIR resolution (see WIN-14) |
+| HAR-6 | Task Scheduler lifecycle (test-owned task) | `scripts/testing/scheduler.ts` | win32 | sched | 6-step scenario | Passed | 2026-12-12: 6/6 |
+| HAR-7 | Release-build isolation | `scripts/testing/release-check.ts` | all | release-check | 4 checks | Passed | 2026-12-12: 4/4 with the binary running |
 
 ## Coverage summary (live-updated)
 
