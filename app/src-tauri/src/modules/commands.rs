@@ -26,9 +26,12 @@ use crate::modules::providers::{ProviderRegistry, PING_PROMPT};
 use crate::modules::settings::SettingsStore;
 use crate::modules::updates;
 use crate::modules::widget::{now_secs, SnapshotStore, SystemWidgetStatus};
-use crate::shared::domain::{CodingSubscription, ProviderKind, UsageSnapshot};
+use crate::shared::domain::{
+    AccountUsage, CodingSubscription, LocalUsage, ProviderKind, UsageSnapshot,
+};
 use crate::shared::error::{Error, ErrorKind};
 use crate::shared::protocol::{AppRequest, AppResponse, PROTOCOL_VERSION};
+use crate::shared::stats_store::StatsStore;
 
 /// Shared state, assembled once in `lib.rs`.
 ///
@@ -43,6 +46,7 @@ pub struct AppState {
     pub widget_snapshots: Option<SnapshotStore>,
     pub settings: SettingsStore,
     pub volume_access: VolumeAccessStore,
+    pub stats: Arc<StatsStore>,
     /// The kickoff schedule's home. `None` only when there is no home
     /// directory, in which case every kickoff capability reports unsupported.
     /// Shared because the automation reading hook also folds into it.
@@ -163,13 +167,19 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
             Ok(AppResponse::Usage { snapshots })
         }
 
-        AppRequest::ReadAccountUsage { provider } => Ok(AppResponse::AccountUsage {
-            usage: state.registry.account_usage(provider)?,
-        }),
+        AppRequest::ReadAccountUsage { provider } => {
+            let usage = state.registry.account_usage(provider)?;
+            persist_account_usage(state, provider, &usage);
+            Ok(AppResponse::AccountUsage { usage })
+        }
 
-        AppRequest::ReadLocalUsage { provider } => Ok(AppResponse::LocalUsage {
-            usage: state.registry.local_usage(provider)?,
-        }),
+        AppRequest::ReadLocalUsage { provider } => {
+            let usage = state.registry.local_usage(provider)?;
+            if let Some(local) = usage.as_ref() {
+                persist_local_usage(state, provider, local, now_millis());
+            }
+            Ok(AppResponse::LocalUsage { usage })
+        }
 
         AppRequest::ReadPlan { provider } => Ok(AppResponse::Plan {
             plan: state.registry.plan(provider)?,
@@ -479,6 +489,37 @@ fn publish_snapshot(state: &AppState, snapshots: &[UsageSnapshot]) {
         Err(error) => {
             log::warn!("could not publish widget snapshot: {}", error.message);
         }
+    }
+}
+
+/// Stores one account reading beside the history it corrects, so a cold start
+/// renders from the database instead of from the slowest provider.
+///
+/// Called as a side effect of every successful account read. A store write that
+/// fails must not break the read the user asked for, so this is reported and not
+/// propagated — the same rule as [`sync_reset_times`]. A local reading a provider
+/// embeds in its account read is stored under the local lens with the account
+/// read's own fetch time: it was measured then, not now.
+fn persist_account_usage(state: &AppState, provider: ProviderKind, usage: &AccountUsage) {
+    if let Err(error) = state.stats.record_account_usage(provider, usage) {
+        log::warn!("could not store account usage: {}", error.message);
+    }
+    if let Some(local) = usage.local.as_ref() {
+        persist_local_usage(state, provider, local, usage.fetched_at);
+    }
+}
+
+/// Stores one local harness reading under the local lens.
+///
+/// See [`persist_account_usage`] for why a failure is reported, not propagated.
+fn persist_local_usage(
+    state: &AppState,
+    provider: ProviderKind,
+    usage: &LocalUsage,
+    fetched_at: i64,
+) {
+    if let Err(error) = state.stats.record_local_usage(provider, usage, fetched_at) {
+        log::warn!("could not store local usage: {}", error.message);
     }
 }
 

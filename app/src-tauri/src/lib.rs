@@ -24,6 +24,7 @@ use modules::settings::SettingsStore;
 use modules::widget::process_widget_refresh;
 use modules::widget::SnapshotStore;
 use shared::database::Database;
+use shared::stats_store::StatsStore;
 
 /// Surfaces for the integration tests in `tests/`.
 ///
@@ -178,6 +179,7 @@ pub fn run() {
             let settings = SettingsStore::new(Arc::clone(&database))
                 .with_legacy(data_dir.clone().map(|dir| dir.join("settings.json")));
             let volume_access = VolumeAccessStore::new(Arc::clone(&database));
+            let stats = Arc::new(StatsStore::new(Arc::clone(&database)));
 
             // The automation runner owns its persisted per-sub choices: the
             // same durability rule as preferences, and the same fallback.
@@ -254,6 +256,7 @@ pub fn run() {
                 widget_snapshots,
                 settings,
                 volume_access,
+                stats,
                 kickoff: kickoff_shared,
                 app_version: app.package_info().version.to_string(),
             }));

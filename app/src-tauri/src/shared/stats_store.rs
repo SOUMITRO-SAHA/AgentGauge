@@ -35,7 +35,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::shared::clock;
 use crate::shared::database::Database;
-use crate::shared::domain::ProviderKind;
+use crate::shared::domain::{AccountUsage, LocalUsage, ProviderKind};
 use crate::shared::error::Error;
 
 /// How many days of history is kept. A range older than this has been pruned,
@@ -62,6 +62,7 @@ impl StatsSource {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Option<Self> {
         match value {
             "account" => Some(StatsSource::Account),
@@ -149,6 +150,106 @@ impl ReadingInput {
             headline_requests: None,
             window_days: None,
         }
+    }
+
+    /// The stored form of one provider account reading.
+    ///
+    /// A bucket the provider left unreported (`tokens: None`) and a bucket dated
+    /// with something that is not a day key store nothing: writing either would
+    /// present an absence as a zero, or a row the schema must refuse and take
+    /// the whole reading down with it. The cache split is a whole-window figure,
+    /// so it lands in the window fields, never inside one day.
+    pub fn from_account_usage(provider: ProviderKind, usage: &AccountUsage) -> Self {
+        let mut input = Self::new(provider, StatsSource::Account, usage.fetched_at);
+        input.days = usage
+            .daily_usage_buckets
+            .iter()
+            .filter_map(|bucket| {
+                let tokens = bucket.tokens?;
+                if clock::is_day_key(&bucket.start_date) {
+                    Some(DayStat {
+                        day: bucket.start_date.clone(),
+                        tokens,
+                        ..DayStat::default()
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        input.model_days = usage
+            .model_daily_usage
+            .iter()
+            .filter(|model_day| clock::is_day_key(&model_day.day))
+            .map(|model_day| ModelDayStat {
+                day: model_day.day.clone(),
+                model_id: model_day.model_id.clone(),
+                tokens: model_day.tokens,
+                requests: None,
+            })
+            .collect();
+        if let Some(cache) = &usage.cache_stats {
+            input.window_prompt_tokens = Some(cache.prompt_tokens);
+            input.window_cached_tokens = Some(cache.cached_prompt_tokens);
+            input.window_hit_rate = cache.hit_rate;
+        }
+        input.headline_tokens = usage.summary.total_tokens;
+        input.headline_requests = usage.summary.total_requests;
+        input.window_days = usage.window_days;
+        input
+    }
+
+    /// The stored form of one local harness reading.
+    ///
+    /// The local record carries no prompt/cache split per day, so those stay
+    /// unreported rather than being estimated from a total that has none.
+    pub fn from_local_usage(provider: ProviderKind, usage: &LocalUsage, fetched_at: i64) -> Self {
+        let mut input = Self::new(provider, StatsSource::Local, fetched_at);
+        input.days = usage
+            .days
+            .iter()
+            .filter(|day| clock::is_day_key(&day.day))
+            .map(|day| DayStat {
+                day: day.day.clone(),
+                tokens: day.tokens,
+                ..DayStat::default()
+            })
+            .collect();
+        input.model_days = usage
+            .model_days
+            .iter()
+            .filter(|model_day| clock::is_day_key(&model_day.day))
+            .map(|model_day| ModelDayStat {
+                day: model_day.day.clone(),
+                model_id: model_day.id.clone(),
+                tokens: model_day.tokens,
+                requests: None,
+            })
+            .collect();
+        input.session_days = usage
+            .session_days
+            .iter()
+            .filter(|session_day| clock::is_day_key(&session_day.day))
+            .map(|session_day| SessionDayStat {
+                day: session_day.day.clone(),
+                sessions: session_day.sessions,
+            })
+            .collect();
+        input
+    }
+
+    /// Whether this reading carries any figure at all.
+    ///
+    /// Recording an empty one would stamp a fetch time and a coverage promise
+    /// over stored history it never touched.
+    pub fn has_figures(&self) -> bool {
+        !self.days.is_empty()
+            || !self.model_days.is_empty()
+            || !self.session_days.is_empty()
+            || self.headline_tokens.is_some()
+            || self.headline_requests.is_some()
+            || self.window_prompt_tokens.is_some()
+            || self.window_cached_tokens.is_some()
     }
 }
 
@@ -290,6 +391,41 @@ impl StatsStore {
         txn.commit()
             .map_err(|err| storage_error("Could not store usage stats", err))?;
         Ok(coverage)
+    }
+
+    /// Stores one provider account reading, or nothing when it reported no
+    /// figures at all.
+    ///
+    /// The write-through every successful account read passes through, so the
+    /// stored history is exactly what the Stats screen was shown, corrected in
+    /// place by the next read rather than appended to.
+    pub fn record_account_usage(
+        &self,
+        provider: ProviderKind,
+        usage: &AccountUsage,
+    ) -> Result<Option<Coverage>, Error> {
+        let input = ReadingInput::from_account_usage(provider, usage);
+        if input.has_figures() {
+            self.record(input).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Stores one local harness reading under the local lens, or nothing when
+    /// the scan found no figures at all.
+    pub fn record_local_usage(
+        &self,
+        provider: ProviderKind,
+        usage: &LocalUsage,
+        fetched_at: i64,
+    ) -> Result<Option<Coverage>, Error> {
+        let input = ReadingInput::from_local_usage(provider, usage, fetched_at);
+        if input.has_figures() {
+            self.record(input).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Reads one inclusive day range, filtered and aggregated by the database.
@@ -1253,6 +1389,209 @@ mod tests {
         }
         assert_eq!(parse_day_ms("2026-10-12T00:00:00Z"), None);
         assert_eq!(parse_day_ms(""), None);
+    }
+
+    fn account_usage() -> AccountUsage {
+        use crate::shared::domain::{
+            AccountUsageSummary, CacheStats, DailyUsageBucket, ModelDayUsage,
+        };
+        AccountUsage {
+            fetched_at: NOW,
+            summary: AccountUsageSummary {
+                total_tokens: Some(9_000),
+                total_requests: Some(42),
+                ..AccountUsageSummary::default()
+            },
+            daily_usage_buckets: vec![
+                DailyUsageBucket {
+                    start_date: "2026-10-12".to_string(),
+                    tokens: Some(100),
+                },
+                DailyUsageBucket {
+                    start_date: "2026-10-13".to_string(),
+                    tokens: Some(250),
+                },
+                DailyUsageBucket {
+                    start_date: "2026-10-14".to_string(),
+                    tokens: None,
+                },
+                DailyUsageBucket {
+                    start_date: "not-a-day".to_string(),
+                    tokens: Some(9),
+                },
+            ],
+            models: Vec::new(),
+            model_daily_usage: vec![ModelDayUsage {
+                day: "2026-10-12".to_string(),
+                model_id: "glm-5".to_string(),
+                display_name: "GLM-5".to_string(),
+                tokens: 60,
+            }],
+            cache_stats: Some(CacheStats {
+                hit_rate: Some(0.4),
+                prompt_tokens: 1_000,
+                cached_prompt_tokens: 400,
+            }),
+            local: None,
+            window_days: Some(30),
+        }
+    }
+
+    fn local_usage() -> LocalUsage {
+        use crate::shared::domain::{LocalDayUsage, LocalModelDayUsage, LocalSessionDayUsage};
+        LocalUsage {
+            models: Vec::new(),
+            model_days: vec![LocalModelDayUsage {
+                day: "2026-10-12".to_string(),
+                id: "gpt-5".to_string(),
+                display_name: "GPT-5".to_string(),
+                tokens: 70,
+                cost_usd: None,
+            }],
+            projects: Vec::new(),
+            days: vec![LocalDayUsage {
+                day: "2026-10-12".to_string(),
+                tokens: 77,
+            }],
+            session_days: vec![LocalSessionDayUsage {
+                day: "2026-10-12".to_string(),
+                sessions: 3,
+            }],
+            median_tokens_per_session: None,
+            compactions: None,
+            cost_usd: 0.0,
+            unpriced_tokens: 0,
+            sessions: 3,
+            files_scanned: 1,
+            files_unreadable: 0,
+            files_compressed: 0,
+            first_day: Some("2026-10-12".to_string()),
+            last_day: Some("2026-10-12".to_string()),
+        }
+    }
+
+    #[test]
+    fn an_account_reading_is_stored_as_the_account_lens() {
+        let store = store();
+        let coverage = store
+            .record_account_usage(ProviderKind::Zai, &account_usage())
+            .expect("stores")
+            .expect("a reading with figures is stored");
+        assert_eq!(coverage.headline_tokens, Some(9_000));
+        assert_eq!(coverage.headline_requests, Some(42));
+        assert_eq!(coverage.window_days, Some(30));
+        assert_eq!(coverage.window_prompt_tokens, Some(1_000));
+        assert_eq!(coverage.window_cached_tokens, Some(400));
+        assert_eq!(coverage.last_fetched_at, Some(NOW));
+
+        let report = store
+            .range(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert_eq!(
+            report.days.len(),
+            2,
+            "a bucket the provider did not report and a date that is not a day store nothing"
+        );
+        assert_eq!(report.days[0].tokens, 100);
+        assert_eq!(report.days[1].tokens, 250);
+        assert_eq!(report.model_days.len(), 1);
+        assert_eq!(report.model_days[0].tokens, 60);
+    }
+
+    #[test]
+    fn a_corrected_account_re_read_rewrites_its_day() {
+        let store = store();
+        store
+            .record_account_usage(ProviderKind::Zai, &account_usage())
+            .expect("stores");
+        let mut corrected = account_usage();
+        corrected.daily_usage_buckets[1].tokens = Some(300);
+        store
+            .record_account_usage(ProviderKind::Zai, &corrected)
+            .expect("stores the correction");
+
+        let report = store
+            .range(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert_eq!(
+            report.days.len(),
+            2,
+            "the correction is still one row per day"
+        );
+        assert_eq!(report.days[1].tokens, 300, "the later reading wins");
+    }
+
+    #[test]
+    fn a_local_reading_is_stored_as_the_local_lens_apart_from_the_account() {
+        let store = store();
+        store
+            .record_local_usage(ProviderKind::Codex, &local_usage(), NOW)
+            .expect("stores")
+            .expect("a reading with figures is stored");
+
+        let local = store
+            .range(
+                ProviderKind::Codex,
+                StatsSource::Local,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert_eq!(local.days.len(), 1);
+        assert_eq!(local.days[0].tokens, 77);
+        assert_eq!(local.days[0].sessions, Some(3));
+        assert_eq!(local.model_days.len(), 1);
+        assert_eq!(local.model_days[0].tokens, 70);
+
+        let account = store
+            .range(
+                ProviderKind::Codex,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads");
+        assert!(
+            account.days.is_empty(),
+            "the local lens never leaks into the account lens"
+        );
+    }
+
+    #[test]
+    fn a_reading_with_no_figures_stores_nothing() {
+        use crate::shared::domain::AccountUsageSummary;
+        let store = store();
+        let empty = AccountUsage {
+            fetched_at: NOW,
+            summary: AccountUsageSummary::default(),
+            daily_usage_buckets: Vec::new(),
+            models: Vec::new(),
+            model_daily_usage: Vec::new(),
+            cache_stats: None,
+            local: None,
+            window_days: None,
+        };
+        let stored = store
+            .record_account_usage(ProviderKind::Kimi, &empty)
+            .expect("an empty reading is not an error");
+        assert_eq!(stored, None, "nothing reported means nothing recorded");
+        assert_eq!(
+            store
+                .coverage(ProviderKind::Kimi, StatsSource::Account)
+                .expect("reads coverage"),
+            Coverage::empty(ProviderKind::Kimi, StatsSource::Account),
+            "an empty reading stamps no coverage"
+        );
     }
 
     #[test]
