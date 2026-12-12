@@ -81,6 +81,7 @@ export function initialState(): AppState {
 export class AppStore {
   private readonly listeners = new Set<() => void>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private disposed = false;
   state: AppState = initialState();
 
   constructor(
@@ -95,11 +96,13 @@ export class AppStore {
   }
 
   private publish(): void {
+    if (this.disposed) return;
     for (const listener of this.listeners) listener();
     this.renderer.requestRender();
   }
 
   private patch(partial: Partial<AppState>): void {
+    if (this.disposed) return;
     this.state = { ...this.state, ...partial };
     this.publish();
   }
@@ -122,7 +125,9 @@ export class AppStore {
         appInfo: info.info,
         usage: usage.snapshots,
       });
-      void this.refreshSupporting();
+      // Supporting reads stay whatever they were; the screens say stale.
+      // Their rejections must not surface after a quit either.
+      this.refreshSupporting().catch(() => {});
     } catch (error) {
       this.patch({
         loading: false,
@@ -282,7 +287,7 @@ export class AppStore {
     if (this.refreshTimer) return;
     this.refreshTimer = setInterval(() => {
       if (this.state.status === "connected") {
-        void this.refreshUsage();
+        this.refreshUsage().catch(() => {});
       } else {
         // Offline and loading states still tick: the screen must not go
         // silent, or a terminal harness (and a human) cannot tell a live
@@ -299,8 +304,9 @@ export class AppStore {
     }
   }
 
-  /** Releases timers; the session is the caller's to close. */
+  /** Releases timers; further loads become no-ops. */
   dispose(): void {
+    this.disposed = true;
     this.stopAutoRefresh();
     this.listeners.clear();
   }

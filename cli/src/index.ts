@@ -40,7 +40,9 @@ async function main(): Promise<number> {
   if (invocation.command === "" || invocation.command === "tui") {
     if (isInteractive()) {
       const { runApp } = await import("./tui/app");
-      return await runApp();
+      const code = await runApp();
+      process.stderr.write(`agentgauge: tui session ended (${code})\n`);
+      return code;
     }
     if (invocation.command === "tui") {
       process.stderr.write("The interactive interface needs a terminal.\n");

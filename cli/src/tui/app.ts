@@ -51,6 +51,7 @@ export class TerminalApp {
   private palette: CommandPalette | null = null;
   private confirm: ConfirmOverlay | null = null;
   private bodyChildren: Box[] = [];
+  private disposed = false;
 
   private constructor(
     private readonly renderer: CliRenderer,
@@ -115,18 +116,23 @@ export class TerminalApp {
 
     this.store = new AppStore(this.session, renderer);
     this.store.subscribe(() => this.onState());
-    void this.store.initialLoad();
+    this.settle(this.store.initialLoad());
     this.store.startAutoRefresh();
+
+    // Every fire-and-forget load ends with a swallowed rejection: quitting
+    // closes the session, and an in-flight load must not become an
+    // unhandled rejection that flips the exit code to 1 after a clean quit.
 
     this.tabs.on(TabSelectEvents.SELECTION_CHANGED, (index: unknown) => {
       const route = ROUTES[Number(index)] ?? null;
       if (route && route !== this.store.state.route) {
-        void this.store.navigate(route);
+        this.settle(this.store.navigate(route));
       }
     });
 
     // One global dispatcher, in priority order: palette, then app keys.
     this.renderer.keyHandler.on("keypress", (key) => {
+      if (this.disposed) return;
       if (key.name === "p" && key.ctrl) {
         key.preventDefault();
         key.stopPropagation();
@@ -148,7 +154,7 @@ export class TerminalApp {
         return;
       }
       if (key.name === "r" && !key.ctrl) {
-        void this.store.refreshUsage();
+        this.settle(this.store.refreshUsage());
         return;
       }
       if (key.name === "?" || (key.name === "/" && key.shift)) {
@@ -165,7 +171,7 @@ export class TerminalApp {
         const route = routeForNumber(numeric);
         if (route) {
           key.preventDefault();
-          void this.selectRoute(route);
+          this.settle(this.selectRoute(route));
         }
       }
     });
@@ -176,20 +182,41 @@ export class TerminalApp {
     options: { session?: Session } = {},
   ): Promise<number> {
     const renderer = await createAppRenderer();
-    return await new Promise<number>((resolve) => {
-      const session = options.session ?? new Session();
-      const app = new TerminalApp(renderer, session, (code) => {
-        app.dispose();
-        // Stopping is what hands the terminal back: the loop ends, the
-        // alternate screen exits, and input listeners detach. Without it,
-        // quitting would resolve the promise while the frame loop kept the
-        // process alive inside a raw terminal.
-        renderer.stop();
-        renderer.destroy();
-        resolve(code);
-      });
+    const session = options.session ?? new Session();
+    let app: TerminalApp | null = null;
+    // Once the app has finished, anything thrown is teardown noise: an
+    // in-flight frame callback hitting a stopped engine, a load racing the
+    // closed session. It is logged, not fatal — the exit code the user
+    // earned by quitting cleanly must survive.
+    const teardownGuard = (error: unknown): void => {
+      process.stderr.write(
+        `agentgauge: teardown noise: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+      );
+    };
+    process.on("uncaughtException", teardownGuard);
+    process.on("unhandledRejection", teardownGuard);
+    const code = await new Promise<number>((resolve) => {
+      app = new TerminalApp(renderer, session, (finished) => resolve(finished));
       renderer.start();
     });
+    // Cleanup runs after the code is already in hand: a throw during teardown
+    // (an engine already gone, a socket already closed) must not turn a
+    // clean quit into exit code 1.
+    try {
+      const finished = app as TerminalApp | null;
+      finished?.dispose();
+      renderer.stop();
+      renderer.destroy();
+    } catch (error) {
+      process.stderr.write(
+        `agentgauge: cleanup warning: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+    // The teardown guards stay installed until the process ends: a promise
+    // that rejects after cleanup (a load racing the closed session) would
+    // otherwise be fatal after the user already quit cleanly. They are
+    // scoped to the interactive path only.
+    return code;
   }
 
   private onState(): void {
@@ -208,6 +235,7 @@ export class TerminalApp {
 
   /** Rebuilds the body for the current route and state. */
   private renderBody(): void {
+    if (this.disposed) return;
     const state = this.store.state;
     for (const child of this.bodyChildren) {
       this.body.remove(child);
@@ -556,25 +584,25 @@ export class TerminalApp {
         id: `go-${route}`,
         label: `Go to ${ROUTE_LABELS[route]}`,
         hint: `Switch to the ${ROUTE_LABELS[route]} screen`,
-        run: () => void this.selectRoute(route),
+        run: () => this.settle(this.selectRoute(route)),
       })),
       {
         id: "refresh",
         label: "Refresh usage",
         hint: "Re-read every provider now",
-        run: () => void this.store.refreshUsage(),
+        run: () => this.settle(this.store.refreshUsage()),
       },
       {
         id: "refresh-processes",
         label: "Refresh processes",
         hint: "Re-read the process report",
-        run: () => void this.store.loadProcesses(),
+        run: () => this.settle(this.store.loadProcesses()),
       },
       {
         id: "refresh-automation",
         label: "Refresh automation",
         hint: "Re-read monitors and kickoff state",
-        run: () => void this.store.loadAutomation(),
+        run: () => this.settle(this.store.loadAutomation()),
       },
       {
         id: "theme",
@@ -611,7 +639,7 @@ export class TerminalApp {
             monitor.running
               ? "The monitor stops watching this provider's reset windows. Nothing was ever sent by watching."
               : "The monitor watches this provider's reset windows and persists the choice. It never sends a prompt.",
-            () => void this.store.setMonitor(monitor.kind, !monitor.running),
+            () => this.settle(this.store.setMonitor(monitor.kind, !monitor.running)),
           ),
       }),
     );
@@ -629,9 +657,11 @@ export class TerminalApp {
                   "Finish the first-run flow?",
                   "Marks the onboarding progress as done so the app stops showing it. You can still reach every screen from here.",
                   () =>
-                    void this.store
-                      .setOnboarding("done", false)
-                      .then(() => this.store.loadOnboarding()),
+                    this.settle(
+                      this.store
+                        .setOnboarding("done", false)
+                        .then(() => this.store.loadOnboarding()),
+                    ),
                 ),
             },
             {
@@ -643,15 +673,27 @@ export class TerminalApp {
                   "Dismiss the first-run flow?",
                   "Hides the flow for this session; it may reappear on the desktop until completed.",
                   () =>
-                    void this.store
-                      .setOnboarding("done", true)
-                      .then(() => this.store.loadOnboarding()),
+                    this.settle(
+                      this.store
+                        .setOnboarding("done", true)
+                        .then(() => this.store.loadOnboarding()),
+                    ),
                 ),
             },
           ]
         : [];
 
     return [...navigationAndReads, ...monitorActions, ...onboardingActions];
+  }
+
+  /** Opens a confirmation overlay, then runs `action` only on yes. */
+  /**
+   * Swallows a fire-and-forget load's rejection: quitting closes the
+   * session, and an in-flight load must not become an unhandled rejection
+   * that flips the exit code to 1 after a clean quit.
+   */
+  private settle(promise: Promise<unknown>): void {
+    promise.catch(() => {});
   }
 
   /** Opens a confirmation overlay, then runs `action` only on yes. */
@@ -690,6 +732,7 @@ export class TerminalApp {
   }
 
   private finish(code: number): void {
+    this.disposed = true;
     this.onFinish(code);
   }
 

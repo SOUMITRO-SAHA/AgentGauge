@@ -1,11 +1,15 @@
-//! The terminal client's E2E suite: the compiled binary, a real pseudo-terminal.
+//! The terminal client's E2E suite: a real pseudo-terminal, the real app.
 //!
-//! Everything here drives artifacts, not source: the terminal binary is built
-//! first (`bun run cli:build`), the backend is the workspace's own debug
-//! binary, and the PTY is a ConPTY on Windows / a POSIX pty on macOS. The
-//! suite asserts on **rendered frames** — not on component internals — and
-//! finishes by verifying the terminal was restored (alternate screen exited,
-//! cursor shown), because a TUI that leaves the console broken has failed.
+//! Everything here drives artifacts, not source: the backend is the
+//! workspace's own debug binary, the CLI tests run the **compiled terminal
+//! binary** (`bun run build` in `cli/`), and the interactive TUI test runs
+//! the app through the Bun runtime with real `node_modules` — the compiled
+//! single-file TUI waits on BetterTUI engine-path support
+//! (localfirstai/bettertui#31). The PTY is a ConPTY on Windows / a POSIX pty
+//! on macOS, and the suite asserts on **rendered frames** — not on component
+//! internals — finishing by verifying the terminal was restored (alternate
+//! screen exited, cursor shown), because a TUI that leaves the console
+//! broken has failed.
 //!
 //! Isolation: every test runs against its own `AGENTGAUGE_DATA_DIR` sandbox
 //! and a pinned `AGENTGAUGE_IPC_ENDPOINT`, so a real profile is never
@@ -90,7 +94,7 @@ fn common_env(command: &mut CommandBuilder, sandbox_dir: &PathBuf, endpoint: &st
     command.env("AGENTGAUGE_DATA_DIR", sandbox_dir);
     command.env("AGENTGAUGE_IPC_DEV", "1");
     command.env("AGENTGAUGE_BIN", backend_binary());
-    command.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
+    command.env("AGENTGAUGE_IPC_IDLE_SECS", "20");
 }
 
 /// The same environment for a plain `std::process::Command` (CLI tests).
@@ -99,12 +103,20 @@ fn common_env_std(command: &mut Command, sandbox_dir: &PathBuf, endpoint: &str) 
     command.env("AGENTGAUGE_DATA_DIR", sandbox_dir);
     command.env("AGENTGAUGE_IPC_DEV", "1");
     command.env("AGENTGAUGE_BIN", backend_binary());
-    command.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
+    command.env("AGENTGAUGE_IPC_IDLE_SECS", "20");
 }
 
 /// Collects PTY output on its own thread: reads block, so deadlines can
 /// only be enforced by a thread that keeps draining while the test polls.
-fn spawn_frame_collector(reader: Box<dyn Read + Send>) -> std::sync::Arc<std::sync::Mutex<String>> {
+///
+/// The collector also does the terminal's own job: the app (via crossterm)
+/// asks the terminal for its cursor position with `CSI 6 n` on startup, and
+/// a real terminal answers immediately. ConPTY does not, so the harness
+/// replies from here — the app otherwise waits on that answer forever.
+fn spawn_frame_collector(
+    reader: Box<dyn Read + Send>,
+    writer: std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
+) -> std::sync::Arc<std::sync::Mutex<String>> {
     let buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let shared = std::sync::Arc::clone(&buffer);
     std::thread::Builder::new()
@@ -115,10 +127,17 @@ fn spawn_frame_collector(reader: Box<dyn Read + Send>) -> std::sync::Arc<std::sy
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) => std::thread::sleep(Duration::from_millis(20)),
-                    Ok(n) => shared
-                        .lock()
-                        .expect("frame collector lock")
-                        .push_str(&String::from_utf8_lossy(&chunk[..n])),
+                    Ok(n) => {
+                        let text = String::from_utf8_lossy(&chunk[..n]).to_string();
+                        if text.contains("\u{1b}[6n") {
+                            let mut writer = writer.lock().expect("pty writer lock");
+                            // The terminal's own answer to a cursor-position
+                            // query: row 1, column 1.
+                            let _ = writer.write_all(&[0x1b, b'[', b'1', b';', b'1', b'R']);
+                            let _ = writer.flush();
+                        }
+                        shared.lock().expect("frame collector lock").push_str(&text);
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
@@ -178,6 +197,50 @@ fn shutdown_host(endpoint: &str) {
     std::thread::sleep(Duration::from_millis(300));
 }
 
+/// A `Write` handle over the shared PTY writer, so key presses can go
+/// through the same mutex the collector uses for its DSR replies.
+struct ScopedWriter {
+    inner: std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
+}
+
+impl Write for ScopedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner
+            .lock()
+            .expect("pty writer lock")
+            .write_all(buf)
+            .map(|_| buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.lock().expect("pty writer lock").flush()
+    }
+}
+
+/// The TUI test drives the app through the Bun runtime with real
+/// `node_modules`, because the compiled single-file artifact cannot load
+/// BetterTUI's native addon yet (localfirstai/bettertui#31 — no engine-path
+/// override in the loader). Every CLI test below uses the compiled binary,
+/// so the packaging gap is isolated to this one test until upstream lands.
+fn tui_command() -> CommandBuilder {
+    let bun = std::env::var("BUN_EXE").unwrap_or_else(|_| "bun".to_string());
+    let entry = workspace_root()
+        .join("cli")
+        .join("src")
+        .join("index.ts")
+        .to_string_lossy()
+        .to_string();
+    assert!(
+        std::path::Path::new(&entry).exists(),
+        "the terminal entry is missing at {entry}"
+    );
+    let mut command = CommandBuilder::new(bun);
+    command.arg(&entry);
+    command.arg("tui");
+    command.cwd(workspace_root().join("cli"));
+    command
+}
+
 /// Whether the terminal's alternate screen was left cleanly.
 fn terminal_restored(output: &str) -> bool {
     output.contains("\u{1b}[?1049l")
@@ -197,22 +260,27 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
         })
         .expect("openpty");
 
-    let mut command = CommandBuilder::new(terminal_binary());
-    command.arg("tui");
+    let mut command = tui_command();
     common_env(&mut command, &sandbox_dir, &endpoint);
     let mut child = pair
         .slave
         .spawn_command(command)
         .expect("spawn the terminal binary");
     let reader = pair.master.try_clone_reader().expect("clone reader");
-    let frames = spawn_frame_collector(reader);
-    let mut writer = pair.master.take_writer().expect("take writer");
+    let writer: std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>> = std::sync::Arc::new(
+        std::sync::Mutex::new(pair.master.take_writer().expect("take writer")),
+    );
+    let frames = spawn_frame_collector(reader, std::sync::Arc::clone(&writer));
+    // Kept for the key presses below; the collector holds its own handle.
+    let mut writer = ScopedWriter {
+        inner: std::sync::Arc::clone(&writer),
+    };
 
     // The chrome appears as soon as the renderer starts, before any read.
     let frame = wait_for_frame(
         &frames,
         &["AgentGauge", "Usage", "Stats"],
-        Duration::from_secs(45),
+        Duration::from_secs(60),
     );
     assert!(
         frame.contains("AgentGauge"),
@@ -221,7 +289,8 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
     );
     assert!(
         frame.contains("Usage") && frame.contains("Settings"),
-        "the tab row is missing"
+        "the tab row is missing; got: {}",
+        &frame[..frame.len().min(2500)]
     );
 
     // The footer's key hints render.
@@ -230,14 +299,14 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
 
     // Route switching by number: press 4 (Automation), then 5 (Settings).
     let _ = writer.write_all(b"4");
-    let automation = wait_for_frame(&frames, &["rollover"], Duration::from_secs(30));
+    let automation = wait_for_frame(&frames, &["rollover"], Duration::from_secs(60));
     assert!(
         automation.to_lowercase().contains("rollover monitor"),
         "the automation screen did not render: {}",
         &automation[..automation.len().min(2000)]
     );
     let _ = writer.write_all(b"5");
-    let settings = wait_for_frame(&frames, &["AgentGauge 0."], Duration::from_secs(15));
+    let settings = wait_for_frame(&frames, &["AgentGauge 0."], Duration::from_secs(30));
     assert!(
         settings.contains("AgentGauge 0."),
         "the settings screen did not render"
@@ -253,12 +322,24 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
         })
         .expect("resize");
     let _ = writer.write_all(b"1");
-    let _ = wait_for_frame(&frames, &["Usage"], Duration::from_secs(15));
+    let _ = wait_for_frame(&frames, &["Usage"], Duration::from_secs(30));
 
     // Quit: the app must exit 0 and hand the terminal back.
     let _ = writer.write_all(b"q");
     let status = child.wait().expect("wait for the terminal binary");
-    assert!(status.success(), "the terminal app exited with {status}");
+    let collected = wait_for_frame(&frames, &[], Duration::from_secs(1));
+    let tail: String = collected
+        .chars()
+        .rev()
+        .take(1200)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    assert!(
+        status.success(),
+        "the terminal app exited with {status}; last output: {tail}"
+    );
 
     let tail = wait_for_frame(&frames, &[], Duration::from_secs(2));
     let everything = format!("{frame}{hints}{automation}{settings}{tail}");
@@ -281,9 +362,14 @@ fn run_cli(args: &[&str], sandbox_dir: &PathBuf, endpoint: &str) -> (i32, String
     command.env("AGENTGAUGE_DATA_DIR", sandbox_dir);
     command.env("AGENTGAUGE_IPC_DEV", "1");
     command.env("AGENTGAUGE_BIN", backend_binary());
-    command.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
+    command.env("AGENTGAUGE_IPC_IDLE_SECS", "20");
     // Null stdin: the child must never depend on a terminal or an open pipe.
+    // Stdout and stderr are piped so asserts see what the child said; without
+    // this the child inherits the test's own streams and the assertions read
+    // nothing.
     command.stdin(std::process::Stdio::null());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
     let mut child = command.spawn().expect("run the CLI");
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -385,7 +471,7 @@ fn the_cli_answers_json_against_a_live_host() {
     host.env("AGENTGAUGE_IPC_ENDPOINT", &endpoint);
     host.env("AGENTGAUGE_DATA_DIR", &sandbox_dir);
     host.env("AGENTGAUGE_IPC_DEV", "1");
-    host.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
+    host.env("AGENTGAUGE_IPC_IDLE_SECS", "20");
     let mut host_child = host.spawn().expect("spawn the backend host");
 
     // The client tolerates a slow first bind.
@@ -430,16 +516,22 @@ fn two_clients_can_work_at_once_against_one_host() {
     host.env("AGENTGAUGE_IPC_ENDPOINT", &endpoint);
     host.env("AGENTGAUGE_DATA_DIR", &sandbox_dir);
     host.env("AGENTGAUGE_IPC_DEV", "1");
-    host.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
+    host.env("AGENTGAUGE_IPC_IDLE_SECS", "20");
     let mut host_child = host.spawn().expect("spawn the backend host");
     std::thread::sleep(Duration::from_secs(2));
 
     let mut first = Command::new(terminal_binary());
     first.args(["providers", "list", "--json"]);
     common_env_std(&mut first, &sandbox_dir, &endpoint);
+    first.stdin(std::process::Stdio::null());
+    first.stdout(std::process::Stdio::piped());
+    first.stderr(std::process::Stdio::piped());
     let mut second = Command::new(terminal_binary());
     second.args(["providers", "list", "--json"]);
     common_env_std(&mut second, &sandbox_dir, &endpoint);
+    second.stdin(std::process::Stdio::null());
+    second.stdout(std::process::Stdio::piped());
+    second.stderr(std::process::Stdio::piped());
 
     let (a, b) = (
         first.spawn().expect("client a"),

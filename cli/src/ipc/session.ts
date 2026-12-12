@@ -69,12 +69,16 @@ export class Session {
 
   /** Closes the connection (never the host — see the module doc). */
   close(): void {
+    this.closed = true;
     for (const client of this.clients) {
       client.close();
     }
     this.clients.clear();
     this.client = null;
   }
+
+  /** Whether close() has run; further connection attempts refuse. */
+  private closed = false;
 
   /** The endpoint this session ended up on, once connected. */
   get activeEndpoint(): Endpoint | null {
@@ -93,6 +97,9 @@ export class Session {
   private ensureConnected(
     { forceReconnect }: { forceReconnect?: boolean } = {},
   ): Promise<IpcClient> {
+    if (this.closed) {
+      return Promise.reject(new Error("The session is closed."));
+    }
     if (this.client?.connected && !forceReconnect) {
       return Promise.resolve(this.client);
     }

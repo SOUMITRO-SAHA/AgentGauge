@@ -4,7 +4,9 @@
 use std::io::{Read, Write};
 
 fn main() {
-    let endpoint = std::env::args().nth(1).expect("usage: raw-probe <endpoint>");
+    let endpoint = std::env::args()
+        .nth(1)
+        .expect("usage: raw-probe <endpoint>");
     let request = std::env::args()
         .nth(2)
         .unwrap_or_else(|| r#"{"type":"appInfo"}"#.to_string());
