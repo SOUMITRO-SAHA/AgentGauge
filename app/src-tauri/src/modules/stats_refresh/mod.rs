@@ -147,7 +147,7 @@ where
         let Some(cursor) = coverage.backfill_cursor else {
             return;
         };
-        if cursor <= floor {
+        if cursor < floor {
             return;
         }
         let Some(end_start) = clock::day_start_ms(&cursor) else {
@@ -183,9 +183,40 @@ where
                 );
                 return;
             }
+            // A chunk that only overlapped the frontier (its oldest new day
+            // still inside this chunk's span) leaves the cursor short of the
+            // chunk start; without this the same chunk repeats every tick.
+            let start_day = clock::utc_day(start_ms);
+            let after = match stats.coverage(ProviderKind::Zai, StatsSource::Account) {
+                Ok(coverage) => coverage,
+                Err(error) => {
+                    log::warn!("stats refresh could not read coverage: {}", error.message);
+                    return;
+                }
+            };
+            if after
+                .backfill_cursor
+                .as_deref()
+                .is_some_and(|position| position >= start_day.as_str())
+            {
+                let next = clock::utc_day(start_ms - DAY_MS);
+                let next_cursor = (next >= floor).then_some(next);
+                if let Err(error) = stats.advance_backfill_cursor(
+                    ProviderKind::Zai,
+                    StatsSource::Account,
+                    next_cursor,
+                    now_ms,
+                ) {
+                    log::warn!(
+                        "stats refresh could not advance the backfill cursor: {}",
+                        error.message
+                    );
+                    return;
+                }
+            }
         } else {
             let next = clock::utc_day(start_ms - DAY_MS);
-            let next_cursor = (next > floor).then_some(next);
+            let next_cursor = (next >= floor).then_some(next);
             if let Err(error) = stats.advance_backfill_cursor(
                 ProviderKind::Zai,
                 StatsSource::Account,
@@ -436,6 +467,92 @@ mod tests {
         assert!(
             first.as_str() < seed_day.as_str(),
             "history reached back past the seed day"
+        );
+    }
+
+    #[test]
+    fn backfill_progress_survives_the_next_ticks_fresh_record() {
+        let stats = store();
+        let seed_day = seed_backfill_frontier(&stats);
+        let calls: Arc<Mutex<Vec<(i64, i64)>>> = Arc::new(Mutex::new(Vec::new()));
+
+        for _ in 0..2 {
+            let ranged_calls = Arc::clone(&calls);
+            tick(
+                &stats,
+                &[ProviderKind::Zai],
+                NOW,
+                |_| {
+                    let mut usage = account_usage(&[]);
+                    usage.daily_usage_buckets.push(DailyUsageBucket {
+                        start_date: clock::utc_day(NOW - DAY_MS),
+                        tokens: Some(9),
+                    });
+                    Ok(usage)
+                },
+                move |_, from_ms, to_ms| {
+                    ranged_calls.lock().expect("lock").push((from_ms, to_ms));
+                    Ok(account_usage(&[]))
+                },
+                |_| None,
+            );
+        }
+
+        let calls = calls.lock().expect("lock");
+        assert_eq!(
+            calls.len(),
+            MAX_BACKFILL_CHUNKS_PER_TICK * 2,
+            "each tick walks its chunk cap past the empty span"
+        );
+        assert_eq!(
+            calls[MAX_BACKFILL_CHUNKS_PER_TICK].1,
+            calls[0].1 - 6 * 30 * DAY_MS,
+            "the second tick continues where the first stopped, got {}",
+            calls[MAX_BACKFILL_CHUNKS_PER_TICK].1 - calls[0].1
+        );
+        let _ = seed_day;
+    }
+
+    #[test]
+    fn a_chunk_that_only_overlap_the_frontier_still_advances_the_walk() {
+        let stats = store();
+        let seed_day = seed_backfill_frontier(&stats);
+        let calls: Arc<Mutex<Vec<(i64, i64)>>> = Arc::new(Mutex::new(Vec::new()));
+        let ranged_calls = Arc::clone(&calls);
+
+        tick(
+            &stats,
+            &[ProviderKind::Zai],
+            NOW,
+            |_| Ok(account_usage(&[])),
+            move |_, from_ms, to_ms| {
+                ranged_calls.lock().expect("lock").push((from_ms, to_ms));
+                let mut usage = account_usage(&[]);
+                usage.daily_usage_buckets.push(DailyUsageBucket {
+                    start_date: clock::utc_day(to_ms),
+                    tokens: Some(5),
+                });
+                Ok(usage)
+            },
+            |_| None,
+        );
+
+        assert_eq!(
+            calls.lock().expect("lock").len(),
+            MAX_BACKFILL_CHUNKS_PER_TICK
+        );
+        let coverage = stats
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads coverage");
+        let expected_cursor = clock::utc_day(
+            clock::day_start_ms(&seed_day).expect("a real day")
+                - DAY_MS
+                - MAX_BACKFILL_CHUNKS_PER_TICK as i64 * 30 * DAY_MS,
+        );
+        assert_eq!(
+            coverage.backfill_cursor.as_deref(),
+            Some(expected_cursor.as_str()),
+            "each chunk advanced a full span despite moving the frontier a day"
         );
     }
 

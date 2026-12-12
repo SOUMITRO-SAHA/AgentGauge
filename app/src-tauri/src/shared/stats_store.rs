@@ -692,11 +692,29 @@ fn record_coverage(txn: &Connection, input: &ReadingInput) -> Result<Coverage, E
     // Clamped at the retention floor so the cursor can never ask for a day that
     // a prune would immediately delete.
     let floor = retention_floor(input.fetched_at);
-    let backfill_cursor = first_day.as_deref().and_then(|day| {
+    let derived_cursor = first_day.as_deref().and_then(|day| {
         let parsed = parse_day_ms(day)?;
         let next = clock::utc_day(parsed - 86_400_000);
-        (next > floor).then_some(next)
+        (next >= floor).then_some(next)
     });
+    // The cursor only ever moves backwards. An explicitly advanced cursor
+    // (past an empty span that stored no rows) must survive later fresh
+    // records, whose derived cursor would otherwise reset the walk to the
+    // first stored day and re-ask for the same empty chunks every tick.
+    let existing_cursor: Option<String> = txn
+        .query_row(
+            "SELECT backfill_cursor FROM stats_coverage WHERE provider = ?1 AND source = ?2",
+            rusqlite::params![provider, source],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| storage_error("Could not store usage stats", err))?
+        .flatten();
+    let backfill_cursor = match (existing_cursor, derived_cursor) {
+        (Some(existing), Some(derived)) => Some(existing.min(derived)),
+        (Some(existing), None) if first_day.is_none() => Some(existing),
+        (_, derived) => derived,
+    };
 
     txn.execute(
         "INSERT INTO stats_coverage
@@ -1213,8 +1231,9 @@ mod tests {
             "the next chunk starts the day before the oldest stored one"
         );
 
-        // A chunk that reaches the retention floor stops asking for more, rather
-        // than pointing at a day a prune would delete on the next write.
+        // The floor day itself is retainable (prune drops only older days),
+        // so the walk stops one step later than the floor: at the floor.
+        let floor = clock::utc_day_offset(NOW, RETENTION_DAYS);
         let old = clock::utc_day_offset(NOW, RETENTION_DAYS - 1);
         store
             .record(reading(ProviderKind::Zai, &[(old.as_str(), 5)]))
@@ -1222,7 +1241,18 @@ mod tests {
         let coverage = store
             .coverage(ProviderKind::Zai, StatsSource::Account)
             .expect("reads");
-        assert_eq!(coverage.backfill_cursor, None);
+        assert_eq!(coverage.backfill_cursor.as_deref(), Some(floor.as_str()));
+
+        store
+            .record(reading(ProviderKind::Zai, &[(floor.as_str(), 5)]))
+            .expect("stores the floor day");
+        let coverage = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads");
+        assert_eq!(
+            coverage.backfill_cursor, None,
+            "at the floor there is nothing older worth asking for"
+        );
     }
 
     #[test]
@@ -1657,6 +1687,35 @@ mod tests {
             .advance_backfill_cursor(ProviderKind::Zai, StatsSource::Account, None, NOW)
             .expect("clears");
         assert_eq!(cleared.backfill_cursor, None);
+    }
+
+    #[test]
+    fn a_fresh_record_never_moves_the_backfill_cursor_backwards() {
+        let store = store();
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 100)]))
+            .expect("stores");
+        store
+            .advance_backfill_cursor(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                Some("2026-04-12".into()),
+                NOW,
+            )
+            .expect("advances past an empty span");
+
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 120)]))
+            .expect("fresh record stores");
+
+        let coverage = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads coverage");
+        assert_eq!(
+            coverage.backfill_cursor.as_deref(),
+            Some("2026-04-12"),
+            "a fresh record must not undo empty-span progress"
+        );
     }
 
     #[test]
