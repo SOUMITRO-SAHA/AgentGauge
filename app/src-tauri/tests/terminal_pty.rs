@@ -254,6 +254,9 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
 }
 
 /// Runs the compiled CLI with one argument list and captures stdout/stderr/exit.
+///
+/// A watchdog bounds the child: a hung run becomes a failing test carrying
+/// whatever the child managed to print, instead of a suite that never ends.
 fn run_cli(args: &[&str], sandbox_dir: &PathBuf, endpoint: &str) -> (i32, String, String) {
     let mut command = Command::new(terminal_binary());
     command.args(args);
@@ -262,12 +265,39 @@ fn run_cli(args: &[&str], sandbox_dir: &PathBuf, endpoint: &str) -> (i32, String
     command.env("AGENTGAUGE_IPC_DEV", "1");
     command.env("AGENTGAUGE_BIN", backend_binary());
     command.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
-    let output = command.output().expect("run the CLI");
-    (
-        output.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&output.stdout).to_string(),
-        String::from_utf8_lossy(&output.stderr).to_string(),
-    )
+    // Null stdin: the child must never depend on a terminal or an open pipe.
+    command.stdin(std::process::Stdio::null());
+    let mut child = command.spawn().expect("run the CLI");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        match child.try_wait().expect("poll the CLI") {
+            Some(status) => {
+                // Reap the pipes after exit so nothing blocks on them.
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_end(&mut stdout);
+                }
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = pipe.read_to_end(&mut stderr);
+                }
+                return (
+                    status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&stdout).to_string(),
+                    String::from_utf8_lossy(&stderr).to_string(),
+                );
+            }
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "the CLI did not finish within 90s (args: {args:?}); \
+                     a hung child is a defect, not a slow machine"
+                );
+            }
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
 }
 
 #[test]

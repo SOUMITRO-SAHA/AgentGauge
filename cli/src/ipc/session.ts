@@ -38,6 +38,10 @@ export type SessionStatus =
 export class Session {
   private client: IpcClient | null = null;
   private endpoint: Endpoint | null = null;
+  /** Every client this session ever opened, so close() closes them all. */
+  private readonly clients = new Set<IpcClient>();
+  /** Serialises connection attempts: concurrent first calls share one. */
+  private connecting: Promise<IpcClient> | null = null;
   private readonly options: SessionOptions;
 
   constructor(options: SessionOptions = {}) {
@@ -56,8 +60,7 @@ export class Session {
       // restarted (or re-found) rather than reported, because the mandate is
       // automatic recovery from recoverable failures. A second failure is
       // the real answer.
-      const recovered = await this.ensureConnected({ forceReconnect: true });
-      void recovered;
+      await this.ensureConnected({ forceReconnect: true });
       const retryClient = this.client;
       if (!retryClient) throw error;
       return await retryClient.call<T>(request);
@@ -66,7 +69,10 @@ export class Session {
 
   /** Closes the connection (never the host — see the module doc). */
   close(): void {
-    this.client?.close();
+    for (const client of this.clients) {
+      client.close();
+    }
+    this.clients.clear();
     this.client = null;
   }
 
@@ -75,15 +81,31 @@ export class Session {
     return this.endpoint;
   }
 
-  private async ensureConnected(
+  /**
+   * One connection per session, however many calls race at once.
+   *
+   * The single-flight matters twice over: concurrent first calls would
+   * otherwise open two connections (two handshakes, and duplicate provider
+   * reads the host would have to coalesce), and the untracked extra socket
+   * would keep this process alive after its work was done — a CLI that
+   * printed its answer but never exited.
+   */
+  private ensureConnected(
     { forceReconnect }: { forceReconnect?: boolean } = {},
   ): Promise<IpcClient> {
     if (this.client?.connected && !forceReconnect) {
-      return this.client;
+      return Promise.resolve(this.client);
     }
-    this.client?.close();
-    this.client = null;
+    if (this.connecting && !forceReconnect) {
+      return this.connecting;
+    }
+    this.connecting = this.connect().finally(() => {
+      this.connecting = null;
+    });
+    return this.connecting;
+  }
 
+  private async connect(): Promise<IpcClient> {
     const env = this.options.env ?? process.env;
     const candidates = this.options.endpoint
       ? [this.options.endpoint]
@@ -91,7 +113,9 @@ export class Session {
 
     // 1. An already-running host.
     for (const candidate of candidates) {
-      const client = new IpcClient({ callTimeoutMs: this.options.callTimeoutMs });
+      const client = this.track(
+        new IpcClient({ callTimeoutMs: this.options.callTimeoutMs }),
+      );
       try {
         await client.connect(candidate);
         this.client = client;
@@ -99,6 +123,7 @@ export class Session {
         return client;
       } catch {
         client.close();
+        this.clients.delete(client);
       }
     }
 
@@ -111,9 +136,9 @@ export class Session {
       }
       spawnServeHost(backend, env);
       await waitForEndpoint(target, async (candidate) => {
-        const client = new IpcClient({
-          callTimeoutMs: this.options.callTimeoutMs,
-        });
+        const client = this.track(
+          new IpcClient({ callTimeoutMs: this.options.callTimeoutMs }),
+        );
         try {
           await client.connect(candidate);
           this.client = client;
@@ -121,6 +146,7 @@ export class Session {
           return true;
         } catch {
           client.close();
+          this.clients.delete(client);
           return false;
         }
       });
@@ -132,5 +158,10 @@ export class Session {
     throw new BackendUnavailable(
       "No AgentGauge service is running, and none could be started. Launch the AgentGauge app once, or run `agentgauge serve` in the background.",
     );
+  }
+
+  private track(client: IpcClient): IpcClient {
+    this.clients.add(client);
+    return client;
   }
 }

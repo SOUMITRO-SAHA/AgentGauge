@@ -36,6 +36,17 @@ const HANDSHAKE_TIMEOUT_MS = 5_000;
 /** How long a protocol call may run before the client gives up on it. */
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 
+/**
+ * Trace switch for support and the E2E suite: set
+ * `AGENTGAUGE_CLI_TRACE=1` and every transport step lands on stderr with a
+ * millisecond stamp. Off by default; stderr never carries it in normal runs.
+ */
+function trace(message: string): void {
+  if (process.env.AGENTGAUGE_CLI_TRACE === "1") {
+    process.stderr.write(`[ipc ${Date.now() % 100000}] ${message}\n`);
+  }
+}
+
 const decodeResponse = Schema.decodeUnknownPromise(AppResponse);
 
 /** The wire envelope sent to the host. */
@@ -98,7 +109,9 @@ export class IpcClient {
 
   /** Connects and performs the version handshake. */
   async connect(endpoint: Endpoint): Promise<void> {
+    trace(`open ${endpoint.kind}`);
     const socket = await this.open(endpoint);
+    trace("socket open, attaching handlers");
     socket.on("data", (chunk) => this.ingest(chunk.toString()));
     socket.on("error", (error) => this.failAll(String(error)));
     socket.on("close", () => {
@@ -110,7 +123,9 @@ export class IpcClient {
     });
     this.socket = socket;
 
+    trace("sending hello");
     const handshake = await this.rawCall({ type: "hello" });
+    trace(`handshake answered ${handshake.type}`);
     if (handshake.type !== "protocol") {
       throw new IpcError({
         message: `The handshake answered \`${handshake.type}\` instead of \`protocol\`.`,
@@ -127,7 +142,9 @@ export class IpcClient {
 
   /** Sends one protocol request and resolves with its typed response. */
   async call<T extends AppResponse>(request: AppRequest): Promise<T> {
+    trace(`call ${request.type}`);
     const frame = await this.rawCall(request);
+    trace(`call ${request.type} answered ${frame.type}`);
     if (frame.type === "failure") {
       const failure = frame as Extract<AppResponse, { type: "failure" }>;
       throw new AppFailure(failure.error);
@@ -197,12 +214,12 @@ export class IpcClient {
       }, this.callTimeoutMs);
       this.pending.set(id, {
         resolve: (response) => {
-          void response;
           resolve(response);
         },
         reject,
         timer,
       });
+      trace(`write ${request.type} id=${id}`);
       socket.write(`${JSON.stringify(frame)}\n`);
     });
   }
@@ -223,6 +240,7 @@ export class IpcClient {
       const line = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);
       if (line.length === 0) continue;
+      trace(`line ${line.slice(0, 90)}`);
       let frame: InboundFrame;
       try {
         frame = JSON.parse(line) as InboundFrame;
