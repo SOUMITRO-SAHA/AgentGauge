@@ -46,6 +46,23 @@ pub trait Provider: Send + Sync {
     /// Reads account-wide token activity after the user explicitly opts in.
     fn read_account_usage(&self) -> Result<AccountUsage, Error>;
 
+    /// Reads account-wide token activity over an explicit epoch-ms window.
+    ///
+    /// The default refuses: most providers serve one fixed window and cannot
+    /// answer for an arbitrary span. A provider whose API accepts a range
+    /// overrides this so stored history can be walked backwards in chunks
+    /// that stay inside the vendor's own span limit. Read-only, like every
+    /// other read here — a ranged read spends nothing.
+    fn read_account_usage_between(
+        &self,
+        _from_ms: i64,
+        _to_ms: i64,
+    ) -> Result<AccountUsage, Error> {
+        Err(Error::provider_error(
+            "This provider does not support ranged account reads.",
+        ))
+    }
+
     /// Reads token activity from local harness logs, when the provider has them.
     fn read_local_usage(&self) -> Option<LocalUsage> {
         None

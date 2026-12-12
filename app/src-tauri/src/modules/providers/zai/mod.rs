@@ -10,7 +10,7 @@ use crate::modules::providers::coding_plan::{self, PlanSpec};
 use crate::modules::providers::http::{self, AuthHeader};
 use crate::modules::providers::zai::protocol::{
     decode_auth_failure, decode_cache_stats, decode_model_usage, decode_quota, is_auth_refusal,
-    model_usage_query, usage_detail_query, QUOTA_PATH,
+    model_usage_query_between, usage_detail_query_between, ANALYTICS_WINDOW_DAYS, QUOTA_PATH,
 };
 use crate::shared::domain::{
     AccountUsage, CacheStats, KickoffModelInfo, PlanKind, ProviderKind, UsageSnapshot,
@@ -38,6 +38,18 @@ impl ZaiProvider {
             bearer: false,
         }
     }
+
+    /// One analytics read over an explicit window: the model mix plus the
+    /// prompt-cache split over the identical span, so a backfill chunk and a
+    /// trailing read describe their windows the same way.
+    fn read_window(start_ms: i64, end_ms: i64) -> Result<AccountUsage, Error> {
+        let now_ms = crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
+        let usage_path = model_usage_query_between(start_ms, end_ms);
+        let (url, auth) = coding_plan::monitor_request(&Self::spec(), &usage_path)?;
+        let mut usage = decode_model_usage(&http::get_json(&url, &auth)?, now_ms)?;
+        usage.cache_stats = read_cache_stats(&url, &usage_path, &auth, start_ms, end_ms);
+        Ok(usage)
+    }
 }
 
 /// The vendor's prompt-cache split, from the one endpoint that publishes it.
@@ -51,9 +63,10 @@ fn read_cache_stats(
     usage_url: &str,
     usage_path: &str,
     auth: &AuthHeader,
-    now_ms: i64,
+    start_ms: i64,
+    end_ms: i64,
 ) -> Option<CacheStats> {
-    let detail_url = usage_url.replace(usage_path, &usage_detail_query(now_ms));
+    let detail_url = usage_url.replace(usage_path, &usage_detail_query_between(start_ms, end_ms));
     decode_cache_stats(&http::get_json(&detail_url, auth).ok()?).ok()?
 }
 
@@ -79,11 +92,11 @@ impl Provider for ZaiProvider {
 
     fn read_account_usage(&self) -> Result<AccountUsage, Error> {
         let now_ms = crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
-        let usage_path = model_usage_query(now_ms);
-        let (url, auth) = coding_plan::monitor_request(&Self::spec(), &usage_path)?;
-        let mut usage = decode_model_usage(&http::get_json(&url, &auth)?, now_ms)?;
-        usage.cache_stats = read_cache_stats(&url, &usage_path, &auth, now_ms);
-        Ok(usage)
+        Self::read_window(now_ms - ANALYTICS_WINDOW_DAYS * 86_400_000, now_ms)
+    }
+
+    fn read_account_usage_between(&self, from_ms: i64, to_ms: i64) -> Result<AccountUsage, Error> {
+        Self::read_window(from_ms, to_ms)
     }
 
     fn account(&self) -> Result<Option<PlanKind>, Error> {

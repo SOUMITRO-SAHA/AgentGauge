@@ -535,6 +535,32 @@ impl StatsStore {
     pub fn coverage(&self, provider: ProviderKind, source: StatsSource) -> Result<Coverage, Error> {
         read_coverage(&self.database.lock(), provider, source)
     }
+
+    /// Moves the backfill walk to `cursor` without touching any stored day.
+    ///
+    /// A chunk that reported no days leaves no rows for `record` to re-derive
+    /// the cursor from, so the walk advances explicitly instead of re-asking
+    /// for the same empty span on every tick. Every other coverage field is
+    /// left exactly as the last real reading recorded it.
+    pub fn advance_backfill_cursor(
+        &self,
+        provider: ProviderKind,
+        source: StatsSource,
+        cursor: Option<String>,
+        fetched_at: i64,
+    ) -> Result<Coverage, Error> {
+        let conn = self.database.lock();
+        conn.execute(
+            "INSERT INTO stats_coverage (provider, source, last_fetched_at, backfill_cursor)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(provider, source) DO UPDATE SET
+                 backfill_cursor = excluded.backfill_cursor,
+                 last_fetched_at = excluded.last_fetched_at",
+            rusqlite::params![provider.as_str(), source.as_str(), fetched_at, cursor,],
+        )
+        .map_err(|err| storage_error("Could not move the stats backfill cursor", err))?;
+        read_coverage(&conn, provider, source)
+    }
 }
 
 fn storage_error(context: &str, error: rusqlite::Error) -> Error {
@@ -1602,6 +1628,35 @@ mod tests {
             Coverage::empty(ProviderKind::Kimi, StatsSource::Account),
             "an empty reading stamps no coverage"
         );
+    }
+
+    #[test]
+    fn advancing_the_cursor_moves_only_the_cursor() {
+        let store = store();
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 100)]))
+            .expect("stores");
+        let before = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads coverage");
+        assert_eq!(before.backfill_cursor.as_deref(), Some("2026-10-11"));
+
+        let advanced = store
+            .advance_backfill_cursor(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                Some("2026-09-11".into()),
+                NOW,
+            )
+            .expect("advances");
+        assert_eq!(advanced.backfill_cursor.as_deref(), Some("2026-09-11"));
+        assert_eq!(advanced.first_day, before.first_day);
+        assert_eq!(advanced.last_day, before.last_day);
+
+        let cleared = store
+            .advance_backfill_cursor(ProviderKind::Zai, StatsSource::Account, None, NOW)
+            .expect("clears");
+        assert_eq!(cleared.backfill_cursor, None);
     }
 
     #[test]

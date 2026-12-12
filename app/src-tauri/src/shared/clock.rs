@@ -107,6 +107,29 @@ pub fn is_day_key(value: &str) -> bool {
             .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
 }
 
+/// The epoch milliseconds a `YYYY-MM-DD` day key starts at, UTC.
+///
+/// The forward half of [`utc_day`]'s days-from-civil pair, so a range walk can
+/// turn the day it wants into the window it asks a provider for. A key that is
+/// not a real calendar day has no start rather than a nearby one.
+pub fn day_start_ms(day: &str) -> Option<i64> {
+    if !is_day_key(day) {
+        return None;
+    }
+    let year: i64 = day[0..4].parse().ok()?;
+    let month: i64 = day[5..7].parse().ok()?;
+    let date: i64 = day[8..10].parse().ok()?;
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + date - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let start = days * DAY_MS;
+    (utc_day(start) == day).then_some(start)
+}
+
 #[cfg(test)]
 impl Clock for FixedClock {
     fn now_ms(&self) -> i64 {
@@ -136,6 +159,23 @@ mod tests {
         let clock = FixedClock::new(1_000);
         clock.advance(-500);
         assert_eq!(clock.now_ms(), 1_000);
+    }
+
+    #[test]
+    fn a_day_key_starts_at_its_utc_midnight() {
+        assert_eq!(day_start_ms("1970-01-01"), Some(0));
+        assert_eq!(day_start_ms("2026-10-13"), Some(1_791_849_600_000));
+        assert_eq!(
+            utc_day(day_start_ms("2026-02-28").expect("a real day")),
+            "2026-02-28"
+        );
+    }
+
+    #[test]
+    fn a_day_key_that_is_not_a_real_day_has_no_start() {
+        assert_eq!(day_start_ms("2026-02-30"), None);
+        assert_eq!(day_start_ms("2026-13-01"), None);
+        assert_eq!(day_start_ms("not-a-day"), None);
     }
 
     #[test]
