@@ -180,6 +180,12 @@ export class TerminalApp {
       const session = options.session ?? new Session();
       const app = new TerminalApp(renderer, session, (code) => {
         app.dispose();
+        // Stopping is what hands the terminal back: the loop ends, the
+        // alternate screen exits, and input listeners detach. Without it,
+        // quitting would resolve the promise while the frame loop kept the
+        // process alive inside a raw terminal.
+        renderer.stop();
+        renderer.destroy();
         resolve(code);
       });
       renderer.start();
