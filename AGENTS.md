@@ -154,6 +154,39 @@ widget schema never asks Swift to infer quota identity from a display label.
 - Place Rust code in the tier that owns it: a single caller's helper stays private in its module, 2+ consumers' primitives go in `src/shared/`, and reusable or dependency-heavy logic becomes a crate under `app/src-tauri/crates/`. Full architecture rules: [`rust.md`](.opencode/rules/rust.md).
 - Keep `app/bun.lock` and `app/src-tauri/Cargo.lock` in sync with dependency changes.
 
+## Terminal client and CLI
+
+`agentgauge` has three first-class surfaces — the desktop app, the interactive
+terminal app (`app/terminal/src/tui/`, BetterTUI), and the non-interactive
+CLI (`app/terminal/src/cli.ts`) — all served by the same Rust core:
+
+- **The protocol is shared, never ported.** The terminal imports the schema
+  and types from `app/src/lib/ipc.ts` exactly as the renderer does. Adding a
+  capability means: Rust enum variant → `ipc.ts` schema → both clients
+  inherit it. Never re-declare a wire type in `app/terminal/`.
+- **The IPC endpoint is one contract, two sides.** `terminal/src/ipc/endpoint.ts`
+  and `modules/ipc_host::Endpoint` must resolve identical paths and pipe
+  names; a change on one side is a change on the other, and the tests on
+  both sides pin it. The debug suffix and the `AGENTGAUGE_IPC_ENDPOINT`
+  override must keep meaning the same thing to a debug client and a debug
+  host.
+- **The IPC host is transport-only.** `modules/ipc_host` answers with
+  `commands::handle`'s output; business logic never moves into it. If a
+  request needs new behaviour, it belongs in the owning module, and both the
+  GUI and the terminal get it.
+- **Anything that spends quota stays behind explicit confirmation** in the
+  TUI and out of the CLI's read paths. The host must never schedule a send
+  on its own; polling ownership follows the background-service claim, and
+  the `sendPing` rule in this file applies unchanged.
+- **Terminal testing follows the same bar as the desktop:** a TUI change
+  ships with a rendering test (`bun run cli:test`) and, when the change is
+  user-visible end to end, a scenario in the PTY suite
+  (`bun run cli:test:e2e`, which builds the compiled binary and drives it
+  through a real terminal). CLI changes ship with unit tests for parsing and
+  output shaping, and the JSON contract (`--json`, exit codes, stderr
+  errors) is asserted in `app/src-tauri/tests/terminal_pty.rs`.
+- Full architecture, usage, and JSON shapes: [`app/terminal/README.md`](app/terminal/README.md).
+
 ## Documentation and commits (strict)
 
 Binding on every task, with no exceptions beyond those named here:

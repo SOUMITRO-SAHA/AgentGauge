@@ -75,6 +75,13 @@ objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 
+[dev-dependencies]
+# The terminal E2E suite drives the compiled terminal binary through a real
+# pseudo-terminal: ConPTY on Windows, a POSIX pty on macOS. Dev-only, so the
+# shipped app never carries it.
+portable-pty = "0.9"
+serde_json = "1"
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

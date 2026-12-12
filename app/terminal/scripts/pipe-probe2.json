@@ -1,0 +1,4 @@
+{
+  "objectForm": "objectForm:ok echo:ping",
+  "stringForm": "stringForm:error Error: listen EADDRINUSE: address already in use \\\\.\\pipe\\agentgauge-pipe-probe2"
+}
