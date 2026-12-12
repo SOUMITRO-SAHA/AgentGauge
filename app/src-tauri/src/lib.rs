@@ -88,6 +88,18 @@ pub fn run() {
         }
         std::process::exit(run_background_service());
     }
+    // The local IPC host for the terminal client and the CLI: the same
+    // protocol, state and persistence as the GUI, with no window. Decided
+    // before anything Tauri for the same reason as the other headless modes —
+    // serving a terminal client must never open the UI.
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        if let Some(home) = shared::app_support::home_directory() {
+            if let Some(dir) = shared::logging::app_log_dir_from_home(home.as_os_str()) {
+                let _ = shared::logging::init(Arc::new(shared::clock::SystemClock), dir);
+            }
+        }
+        std::process::exit(modules::ipc_host::run_serve());
+    }
     // The headless kickoff worker: the system scheduler starts this same
     // binary with the `kickoff-worker` argument once a minute, with no app
     // window, no Tauri runtime, and no renderer. It must be decided before

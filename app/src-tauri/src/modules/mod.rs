@@ -11,6 +11,7 @@ pub mod automation;
 pub mod background;
 pub mod cli_detection;
 pub mod commands;
+pub mod ipc_host;
 pub mod kickoff;
 pub mod onboarding;
 pub mod opencode;

@@ -74,7 +74,8 @@ pub async fn dispatch(request: AppRequest, app: AppHandle) -> Result<AppResponse
     // handed to a blocking thread below so it cannot occupy this one either.
     let state = Arc::clone(app.state::<Arc<AppState>>().inner());
 
-    match off_thread(move || match handle(request, &state, &app) {
+    let opener = move |url: &str| crate::modules::about::open_link(&app, url);
+    match off_thread(move || match handle(request, &state, &opener) {
         Ok(response) => response,
         Err(error) => AppResponse::Failure { error },
     })
@@ -90,6 +91,14 @@ pub async fn dispatch(request: AppRequest, app: AppHandle) -> Result<AppResponse
     }
 }
 
+/// The outbound-link opener the protocol's `openLink` capability uses.
+///
+/// The GUI hands the Tauri opener; the headless IPC host hands a direct OS
+/// opener. Both run the same allowlist, which lives in `modules::about`.
+/// `Send + Sync` because a headless dispatch runs its work on a blocking
+/// worker thread.
+pub type LinkOpener = dyn Fn(&str) -> Result<(), Error> + Send + Sync;
+
 /// Runs blocking work on a blocking thread, leaving the caller's thread free.
 ///
 /// A panic or a cancelled join is reported as a typed failure rather than
@@ -101,7 +110,16 @@ fn off_thread(
     tauri::async_runtime::spawn_blocking(work)
 }
 
-fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppResponse, Error> {
+/// The single entry point for every capability, GUI and headless alike.
+///
+/// The GUI's `dispatch` and the IPC host both end here, so the two transports
+/// can never drift: a capability is implemented once and both clients inherit
+/// it, including the validation and the failure envelope.
+pub(crate) fn handle(
+    request: AppRequest,
+    state: &AppState,
+    open_link: &LinkOpener,
+) -> Result<AppResponse, Error> {
     // Named up front so a rejected request says which capability was refused.
     let name = request.name();
 
@@ -133,7 +151,7 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
         }
 
         AppRequest::OpenLink { url } => {
-            about::open_link(app, &url)?;
+            open_link(&url)?;
             Ok(AppResponse::LinkOpened)
         }
 

@@ -1,0 +1,12 @@
+{
+  "headerVisible": true,
+  "tabsVisible": true,
+  "listVisible": true,
+  "footerVisible": true,
+  "dynamicUpdate": true,
+  "arrowMovesSelection": true,
+  "resizeReflow": false,
+  "frame4Width": 240,
+  "unicode": false,
+  "cleanShutdown": true
+}

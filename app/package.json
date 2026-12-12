@@ -31,6 +31,7 @@
     "build:install": "bash scripts/build-install-agentgauge.sh"
   },
   "dependencies": {
+    "@bettertui/core": "0.1.1",
     "@effect/atom-react": "4.0.0-beta.107",
     "@phosphor-icons/react": "^2.1.10",
     "@tauri-apps/api": "^2",
