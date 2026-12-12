@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::shared::domain::{
     AccountUsage, KickoffModelInfo, LocalUsage, ProviderKind, UsageSnapshot,
 };
-use crate::shared::error::Error;
+use crate::shared::error::{Error, ErrorKind};
 
 /// What a provider can tell us about itself, checked before anything else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +58,12 @@ pub trait Provider: Send + Sync {
         _from_ms: i64,
         _to_ms: i64,
     ) -> Result<AccountUsage, Error> {
-        Err(Error::provider_error(
-            "This provider does not support ranged account reads.",
+        Err(Error::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "{} does not support ranged account reads.",
+                self.kind().display_name()
+            ),
         ))
     }
 

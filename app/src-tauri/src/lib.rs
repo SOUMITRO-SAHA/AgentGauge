@@ -187,28 +187,40 @@ pub fn run() {
             if !modules::background::agent::external_service_available() {
                 let stats_tick = Arc::clone(&stats);
                 let registry_tick = Arc::clone(&registry);
-                let _ = std::thread::Builder::new()
+                let spawned = std::thread::Builder::new()
                     .name("agentgauge-stats-refresh".to_string())
                     .spawn(move || loop {
                         if gui_ticker_may_tick_now(is_service_running()) {
                             let now = crate::shared::clock::Clock::now_ms(
                                 &crate::shared::clock::SystemClock,
                             );
-                            modules::stats_refresh::tick(
-                                &stats_tick,
-                                &registry_tick.kinds(),
-                                now,
-                                |kind| registry_tick.account_usage(kind),
-                                |kind, from_ms, to_ms| {
-                                    registry_tick.account_usage_between(kind, from_ms, to_ms)
-                                },
-                                |kind| registry_tick.local_usage(kind).ok().flatten(),
-                            );
+                            let ticked =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    modules::stats_refresh::tick(
+                                        &stats_tick,
+                                        &registry_tick.kinds(),
+                                        now,
+                                        |kind| registry_tick.account_usage(kind),
+                                        |kind, from_ms, to_ms| {
+                                            registry_tick
+                                                .account_usage_between(kind, from_ms, to_ms)
+                                        },
+                                        |kind| registry_tick.local_usage(kind).ok().flatten(),
+                                    );
+                                }));
+                            if ticked.is_err() {
+                                log::warn!(
+                                    "stats refresh tick panicked; continuing on the next round"
+                                );
+                            }
                         }
                         std::thread::sleep(std::time::Duration::from_secs(
                             modules::stats_refresh::REFRESH_INTERVAL_SECS,
                         ));
                     });
+                if let Err(error) = spawned {
+                    log::warn!("stats refresh thread could not start: {error}");
+                }
             }
 
             // The automation runner owns its persisted per-sub choices: the
@@ -445,24 +457,6 @@ fn run_background_service() -> i32 {
                     widget_backoff = true;
                 }
             }
-            if let Some(stats) = &stats {
-                if std::time::Instant::now() >= next_stats_tick {
-                    let now =
-                        crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
-                    modules::stats_refresh::tick(
-                        stats,
-                        &registry.kinds(),
-                        now,
-                        |kind| registry.account_usage(kind),
-                        |kind, from_ms, to_ms| registry.account_usage_between(kind, from_ms, to_ms),
-                        |kind| registry.local_usage(kind).ok().flatten(),
-                    );
-                    next_stats_tick = std::time::Instant::now()
-                        + std::time::Duration::from_secs(
-                            modules::stats_refresh::REFRESH_INTERVAL_SECS,
-                        );
-                }
-            }
             if std::time::Instant::now() >= next_tick {
                 widget_backoff = false;
                 if let Some(runner) = &automation {
@@ -482,6 +476,33 @@ fn run_background_service() -> i32 {
                     }
                 }
                 next_tick = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            }
+            // After automation and kickoff: a stats round is seconds of
+            // provider reads, and rollover polling must never wait behind it.
+            if let Some(stats) = &stats {
+                if std::time::Instant::now() >= next_stats_tick {
+                    let now =
+                        crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
+                    let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        modules::stats_refresh::tick(
+                            stats,
+                            &registry.kinds(),
+                            now,
+                            |kind| registry.account_usage(kind),
+                            |kind, from_ms, to_ms| {
+                                registry.account_usage_between(kind, from_ms, to_ms)
+                            },
+                            |kind| registry.local_usage(kind).ok().flatten(),
+                        );
+                    }));
+                    if ticked.is_err() {
+                        log::warn!("stats refresh tick panicked; continuing on the next round");
+                    }
+                    next_stats_tick = std::time::Instant::now()
+                        + std::time::Duration::from_secs(
+                            modules::stats_refresh::REFRESH_INTERVAL_SECS,
+                        );
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(400));
         }

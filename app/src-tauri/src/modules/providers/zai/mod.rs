@@ -39,15 +39,20 @@ impl ZaiProvider {
         }
     }
 
-    /// One analytics read over an explicit window: the model mix plus the
-    /// prompt-cache split over the identical span, so a backfill chunk and a
-    /// trailing read describe their windows the same way.
-    fn read_window(start_ms: i64, end_ms: i64) -> Result<AccountUsage, Error> {
+    /// One analytics read over an explicit window: the model mix plus, for
+    /// the trailing read, the prompt-cache split over the identical span.
+    /// Backfill chunks skip the cache read — their window figures are
+    /// discarded by the caller, and a second GET per chunk buys nothing.
+    fn read_window(start_ms: i64, end_ms: i64, include_cache: bool) -> Result<AccountUsage, Error> {
         let now_ms = crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
         let usage_path = model_usage_query_between(start_ms, end_ms);
         let (url, auth) = coding_plan::monitor_request(&Self::spec(), &usage_path)?;
         let mut usage = decode_model_usage(&http::get_json(&url, &auth)?, now_ms)?;
-        usage.cache_stats = read_cache_stats(&url, &usage_path, &auth, start_ms, end_ms);
+        usage.cache_stats = if include_cache {
+            read_cache_stats(&url, &usage_path, &auth, start_ms, end_ms)
+        } else {
+            None
+        };
         Ok(usage)
     }
 }
@@ -92,11 +97,11 @@ impl Provider for ZaiProvider {
 
     fn read_account_usage(&self) -> Result<AccountUsage, Error> {
         let now_ms = crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
-        Self::read_window(now_ms - ANALYTICS_WINDOW_DAYS * 86_400_000, now_ms)
+        Self::read_window(now_ms - ANALYTICS_WINDOW_DAYS * 86_400_000, now_ms, true)
     }
 
     fn read_account_usage_between(&self, from_ms: i64, to_ms: i64) -> Result<AccountUsage, Error> {
-        Self::read_window(from_ms, to_ms)
+        Self::read_window(from_ms, to_ms, false)
     }
 
     fn account(&self) -> Result<Option<PlanKind>, Error> {

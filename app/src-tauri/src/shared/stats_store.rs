@@ -603,8 +603,7 @@ fn read_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
 fn read_opt_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<u64>> {
     Ok(row
         .get::<_, Option<i64>>(index)?
-        .map(|value| u64::try_from(value).ok())
-        .flatten())
+        .and_then(|value| u64::try_from(value).ok()))
 }
 
 /// A counter as the database stores it, or a refusal when it cannot be one.
