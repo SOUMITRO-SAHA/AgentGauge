@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use crate::shared::clock;
 use crate::shared::database::Database;
@@ -46,7 +47,8 @@ pub const RETENTION_DAYS: i64 = 730;
 ///
 /// Stored as the bare lowercase word so the value is readable in any SQL client,
 /// and pinned by a `CHECK` so an unknown lens cannot be written at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum StatsSource {
     /// What the provider's own API reported.
     Account,
@@ -62,6 +64,7 @@ impl StatsSource {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Option<Self> {
         match value {
@@ -259,7 +262,8 @@ impl ReadingInput {
 /// two coverages can differ in the last bit and still mean the same thing. Not
 /// `Default` either — a coverage belongs to a provider and lens, and defaulting
 /// those would attribute stored history to whichever provider sorts first.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub provider: ProviderKind,
     pub source: StatsSource,
@@ -301,7 +305,8 @@ impl Coverage {
 }
 
 /// One row of the stored daily series.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DayRow {
     pub day: String,
     pub tokens: u64,
@@ -313,7 +318,8 @@ pub struct DayRow {
 }
 
 /// One row of the per-model daily series.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelDayRow {
     pub day: String,
     pub model_id: String,
@@ -322,7 +328,8 @@ pub struct ModelDayRow {
 }
 
 /// A model's total across the queried range, summed by the database.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelTotal {
     pub model_id: String,
     pub tokens: u64,
@@ -330,7 +337,8 @@ pub struct ModelTotal {
 }
 
 /// Range totals, aggregated in SQL rather than by the renderer.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RangeTotals {
     pub tokens: u64,
     pub requests: Option<u64>,
@@ -342,7 +350,8 @@ pub struct RangeTotals {
 }
 
 /// Everything one range needs, answered in a single round trip.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RangeReport {
     pub provider: ProviderKind,
     pub source: StatsSource,
@@ -522,6 +531,7 @@ impl StatsStore {
     }
 
     /// What is stored, without reading a range.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn coverage(&self, provider: ProviderKind, source: StatsSource) -> Result<Coverage, Error> {
         read_coverage(&self.database.lock(), provider, source)
     }

@@ -27,6 +27,7 @@ use crate::shared::domain::{
 };
 use crate::shared::error::Error;
 use crate::shared::provider::{PingOutcome, ProviderStatus};
+use crate::shared::stats_store::{RangeReport, StatsSource};
 
 /// Protocol version. Bumped only for a breaking change; the client reads it so
 /// a mismatched renderer and binary is diagnosable rather than mysterious.
@@ -83,6 +84,18 @@ pub enum AppRequest {
     /// Reads local harness activity for one provider.
     ReadLocalUsage {
         provider: ProviderKind,
+    },
+    /// Reads stored usage history for one provider and lens over an inclusive
+    /// day range (`from` and `to` are `YYYY-MM-DD` day keys).
+    ///
+    /// Answers from the stats store the write-through maintains, never from a
+    /// provider: the range is filtered and aggregated by the database, and an
+    /// unstored day comes back absent rather than as zero.
+    ReadStoredStats {
+        provider: ProviderKind,
+        source: StatsSource,
+        from: String,
+        to: String,
     },
     /// Reads the account plan tier, which an API-key account does not have.
     ReadPlan {
@@ -193,6 +206,7 @@ impl AppRequest {
             Self::ReadUsageFor { .. } => "readUsageFor",
             Self::ReadAccountUsage { .. } => "readAccountUsage",
             Self::ReadLocalUsage { .. } => "readLocalUsage",
+            Self::ReadStoredStats { .. } => "readStoredStats",
             Self::ReadPlan { .. } => "readPlan",
             Self::SendPing { .. } => "sendPing",
             Self::AutomationState => "automationState",
@@ -256,6 +270,11 @@ pub enum AppResponse {
     },
     LocalUsage {
         usage: Option<LocalUsage>,
+    },
+    /// Stored history for one provider and lens over the requested range,
+    /// with the coverage that says what the range can actually be filled from.
+    StoredStats {
+        report: RangeReport,
     },
     Plan {
         plan: Option<PlanKind>,
@@ -425,6 +444,65 @@ mod tests {
     }
 
     #[test]
+    fn stored_stats_round_trips_through_the_envelope() {
+        let request = AppRequest::ReadStoredStats {
+            provider: ProviderKind::Zai,
+            source: crate::shared::stats_store::StatsSource::Account,
+            from: "2026-10-01".into(),
+            to: "2026-10-31".into(),
+        };
+        let json = serde_json::to_string(&request).expect("serializes");
+        assert_eq!(
+            json,
+            r#"{"type":"readStoredStats","provider":"zai","source":"account","from":"2026-10-01","to":"2026-10-31"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<AppRequest>(&json).expect("deserializes"),
+            request
+        );
+        assert_eq!(request.name(), "readStoredStats");
+    }
+
+    #[test]
+    fn a_stored_stats_response_carries_the_report_camel_cased() {
+        use crate::shared::stats_store::{Coverage, DayRow, RangeReport, RangeTotals, StatsSource};
+        let report = RangeReport {
+            provider: ProviderKind::Zai,
+            source: StatsSource::Account,
+            from: "2026-10-01".into(),
+            to: "2026-10-31".into(),
+            totals: RangeTotals {
+                tokens: 350,
+                ..RangeTotals::default()
+            },
+            days: vec![DayRow {
+                day: "2026-10-12".into(),
+                tokens: 100,
+                requests: None,
+                prompt_tokens: Some(80),
+                cached_tokens: Some(30),
+                output_tokens: None,
+                sessions: None,
+            }],
+            model_days: Vec::new(),
+            models: Vec::new(),
+            coverage: Coverage::empty(ProviderKind::Zai, StatsSource::Account),
+        };
+        let json = serde_json::to_value(AppResponse::StoredStats { report }).expect("serializes");
+        assert_eq!(json["type"], "storedStats");
+        assert_eq!(json["report"]["provider"], "zai");
+        assert_eq!(json["report"]["source"], "account");
+        assert_eq!(json["report"]["days"][0]["promptTokens"], 80);
+        assert_eq!(json["report"]["days"][0]["cachedTokens"], 30);
+        assert_eq!(
+            json["report"]["modelDays"].as_array().map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(json["report"]["totals"]["tokens"], 350);
+        assert!(json["report"]["coverage"]["lastFetchedAt"].is_null());
+    }
+
+    #[test]
     fn an_unknown_request_is_rejected_rather_than_defaulted() {
         // Silently defaulting an unknown capability would make a client bug look
         // like a working one.
@@ -452,6 +530,12 @@ mod tests {
             },
             AppRequest::ReadLocalUsage {
                 provider: ProviderKind::Codex,
+            },
+            AppRequest::ReadStoredStats {
+                provider: ProviderKind::Codex,
+                source: crate::shared::stats_store::StatsSource::Account,
+                from: "2026-10-01".into(),
+                to: "2026-10-31".into(),
             },
             AppRequest::ReadPlan {
                 provider: ProviderKind::Codex,
@@ -561,6 +645,12 @@ mod tests {
             },
             AppRequest::ReadLocalUsage {
                 provider: ProviderKind::Codex,
+            },
+            AppRequest::ReadStoredStats {
+                provider: ProviderKind::Codex,
+                source: crate::shared::stats_store::StatsSource::Account,
+                from: "2026-10-01".into(),
+                to: "2026-10-31".into(),
             },
             AppRequest::ReadPlan {
                 provider: ProviderKind::Codex,

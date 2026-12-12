@@ -181,6 +181,15 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
             Ok(AppResponse::LocalUsage { usage })
         }
 
+        AppRequest::ReadStoredStats {
+            provider,
+            source,
+            from,
+            to,
+        } => Ok(AppResponse::StoredStats {
+            report: state.stats.range(provider, source, &from, &to)?,
+        }),
+
         AppRequest::ReadPlan { provider } => Ok(AppResponse::Plan {
             plan: state.registry.plan(provider)?,
         }),
@@ -559,6 +568,15 @@ fn validate(request: &AppRequest) -> Result<(), Error> {
                 "That link is not one this app opens.",
             ))
         }
+        AppRequest::ReadStoredStats { from, to, .. }
+            if !crate::shared::clock::is_day_key(from)
+                || !crate::shared::clock::is_day_key(to)
+                || from > to =>
+        {
+            Err(Error::invalid_request(
+                "The stored history range must be day keys from on or before to.",
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -649,6 +667,51 @@ mod tests {
             model_id: "gpt-6-luna".into(),
         })
         .is_ok());
+    }
+
+    fn stored_stats_request(from: &str, to: &str) -> AppRequest {
+        AppRequest::ReadStoredStats {
+            provider: ProviderKind::Zai,
+            source: crate::shared::stats_store::StatsSource::Account,
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    #[test]
+    fn a_stored_stats_range_with_day_keys_is_accepted() {
+        assert!(validate(&stored_stats_request("2026-10-01", "2026-10-31")).is_ok());
+        assert!(validate(&stored_stats_request("2026-10-01", "2026-10-01")).is_ok());
+    }
+
+    #[test]
+    fn a_stored_stats_range_that_is_not_day_keys_is_rejected() {
+        // The renderer is untrusted input: a range that is not two day keys
+        // must be refused at the boundary, not silently answered empty.
+        for (from, to) in [
+            ("not-a-day", "2026-10-31"),
+            ("2026-10-01", "31/10/2026"),
+            ("", "2026-10-31"),
+            ("2026-1-1", "2026-10-31"),
+        ] {
+            assert_eq!(
+                validate(&stored_stats_request(from, to))
+                    .expect_err("must reject")
+                    .kind,
+                ErrorKind::InvalidRequest,
+                "{from}..{to} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn an_inverted_stored_stats_range_is_rejected() {
+        assert_eq!(
+            validate(&stored_stats_request("2026-10-31", "2026-10-01"))
+                .expect_err("must reject")
+                .kind,
+            ErrorKind::InvalidRequest
+        );
     }
 
     #[test]
