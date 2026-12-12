@@ -135,6 +135,21 @@ export function StoredRangePanel({
     wasLiveWaiting.current = liveWaiting;
   }, [liveWaiting, refreshStored]);
 
+  const refreshStoredRef = useRef(refreshStored);
+  refreshStoredRef.current = refreshStored;
+  const previousToday = useRef(today);
+
+  useEffect(() => {
+    refreshStoredRef.current();
+  }, []);
+
+  useEffect(() => {
+    if (previousToday.current !== today) {
+      previousToday.current = today;
+      refreshStoredRef.current();
+    }
+  }, [today]);
+
   const refresh = () => {
     refreshLive();
     refreshStored();
@@ -159,7 +174,7 @@ export function StoredRangePanel({
       <StoredRangeControls
         selection={selection}
         range={range}
-        today={today}
+        now={now}
         onSelect={setSelection}
       />
       {AsyncResult.match(stored, {
@@ -188,16 +203,17 @@ export function StoredRangePanel({
 function StoredRangeControls({
   selection,
   range,
-  today,
+  now,
   onSelect,
 }: {
   readonly selection: StatsRangeSelection;
   readonly range: { readonly from: string; readonly to: string };
-  readonly today: string;
+  readonly now: number;
   readonly onSelect: (selection: StatsRangeSelection) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<DateRange | undefined>(undefined);
+  const [started, setStarted] = useState(false);
 
   const openCustom = (next: boolean) => {
     if (next) {
@@ -205,27 +221,48 @@ function StoredRangeControls({
       // already present the picker's first click would complete a range
       // from the old start instead of beginning the new one.
       setDraft(undefined);
+      setStarted(false);
     }
     setOpen(next);
   };
 
+  const apply = (from: string, to: string) => {
+    onSelect({
+      preset: "custom",
+      from: from <= to ? from : to,
+      to: from <= to ? to : from,
+    });
+    setOpen(false);
+  };
+
   const pick = (picked: DateRange | undefined) => {
-    // The picker answers a first click on an empty range with
-    // `{ from: day, to: day }`; that is a start, not a chosen range, so it
-    // only completes once a second day has been picked.
-    const completes =
-      picked?.from && picked?.to && dayKeyFromDate(picked.from) !== dayKeyFromDate(picked.to);
-    setDraft(picked);
-    if (completes && picked?.from && picked?.to) {
-      const from = dayKeyFromDate(picked.from);
-      const to = dayKeyFromDate(picked.to);
-      onSelect({
-        preset: "custom",
-        from: from <= to ? from : to,
-        to: from <= to ? to : from,
-      });
-      setOpen(false);
+    if (!picked?.from) {
+      // A second click on the start day clears the picker's range; that
+      // click is the single-day confirmation.
+      const startedDay =
+        started && draft?.from ? dayKeyFromDate(draft.from) : null;
+      if (startedDay) {
+        apply(startedDay, startedDay);
+      } else {
+        setDraft(undefined);
+        setStarted(false);
+      }
+      return;
     }
+    const from = dayKeyFromDate(picked.from);
+    const to = picked.to ? dayKeyFromDate(picked.to) : from;
+    if (from !== to) {
+      apply(from, to);
+      return;
+    }
+    if (started) {
+      apply(from, from);
+      return;
+    }
+    // First click on an empty range echoes { from: day, to: day }; that is
+    // the start of the range, not a chosen one-day range yet.
+    setStarted(true);
+    setDraft(picked);
   };
 
   const rangeLabel =
@@ -268,7 +305,12 @@ function StoredRangeControls({
             selected={draft}
             onSelect={pick}
             numberOfMonths={1}
-            disabled={[{ after: dateFromDayKey(today) ?? new Date() }]}
+            disabled={[
+              {
+                after:
+                  dateFromDayKey(dayKeyFromDate(new Date(now))) ?? new Date(),
+              },
+            ]}
             data-testid="stats-stored-calendar"
           />
         </PopoverContent>
@@ -394,8 +436,8 @@ function StoredRangeContent({
                   labelFormatter={(value) => formatDateTick(String(value))}
                   formatter={(value: unknown, name: unknown) =>
                     name === "rollingAverage"
-                      ? rollingAverageText(value)
-                      : tokenText(value)
+                      ? storedRollingText(value)
+                      : storedTokenText(value)
                   }
                 />
               }
@@ -578,7 +620,27 @@ function formatHitRate(rate: number | null): string {
     : `${(rate * 100).toFixed(1)}% hit rate`;
 }
 
-function tokenText(value: unknown): ReactElement {
+function noDataTooltipRow(label: string, swatchClass: string): ReactElement {
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2">
+      <div className={swatchClass} />
+      <span className="text-sm text-muted-foreground">{label}</span>
+      <span className="text-sm text-muted-foreground">Not reported</span>
+    </div>
+  );
+}
+
+export function storedTokenText(value: unknown): ReactElement {
+  if (
+    value === null ||
+    value === undefined ||
+    Number.isNaN(Number(value))
+  ) {
+    return noDataTooltipRow(
+      "Tokens",
+      "h-2.5 w-2.5 shrink-0 rounded-[2px] bg-(--color-tokens)",
+    );
+  }
   const tokens = Number(value);
   return (
     <div className="flex w-full flex-wrap items-center gap-2">
@@ -591,7 +653,17 @@ function tokenText(value: unknown): ReactElement {
   );
 }
 
-function rollingAverageText(value: unknown): ReactElement {
+export function storedRollingText(value: unknown): ReactElement {
+  if (
+    value === null ||
+    value === undefined ||
+    Number.isNaN(Number(value))
+  ) {
+    return noDataTooltipRow(
+      "7-day average",
+      "h-0.5 w-3 shrink-0 bg-(--color-rollingAverage)",
+    );
+  }
   const tokens = Math.round(Number(value));
   return (
     <div className="flex w-full flex-wrap items-center gap-2">

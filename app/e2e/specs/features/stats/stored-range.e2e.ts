@@ -202,4 +202,34 @@ describe("stats stored history", () => {
       },
     );
   });
+
+  it("applies a single-day custom range on the second click of the same day", async () => {
+    await openStoredPanel();
+    await clickDisplayed('[data-testid="stats-stored-preset-custom"]');
+    await expectDisplayed('[data-testid="stats-stored-calendar"]');
+
+    const todayKey = localKey(new Date());
+    const clickDayKey = async (key: string) => {
+      const button = await $(
+        `[data-testid="stats-stored-calendar"] [data-day="${key}"] button`,
+      );
+      await button.click();
+    };
+    await clickDayKey(todayKey);
+    await clickDayKey(todayKey);
+
+    await browser.waitUntil(
+      async () => {
+        const calls = (await dispatchCalls()).filter(
+          (call) => call.type === "readStoredStats",
+        );
+        const applied = calls[calls.length - 1];
+        return applied?.from === todayKey && applied?.to === todayKey;
+      },
+      {
+        timeout: 10000,
+        timeoutMsg: "the single-day range never reached the database",
+      },
+    );
+  });
 });

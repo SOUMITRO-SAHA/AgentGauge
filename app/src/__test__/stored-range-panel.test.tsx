@@ -26,7 +26,11 @@ import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { statsRangeAtom } from "~/atoms";
-import { StoredRangePanel } from "~/components/usage/stored-range-panel";
+import {
+  StoredRangePanel,
+  storedRollingText,
+  storedTokenText,
+} from "~/components/usage/stored-range-panel";
 import type { ProviderKind, StatsSource } from "~/lib/ipc";
 import type { PriceList } from "~/lib/pricing";
 import {
@@ -166,6 +170,7 @@ function emptyReport(provider: ProviderKind, source: StatsSource) {
 function installDispatch(options: {
   readonly report: (request: StoredRequest) => unknown;
   readonly deferAccount?: boolean;
+  readonly reportFailure?: boolean;
 }): { readonly releaseAccount: () => void } {
   let releaseAccount = (): void => {};
   (window as unknown as { __wdio_mocks__?: unknown }).__wdio_mocks__ = {
@@ -173,6 +178,12 @@ function installDispatch(options: {
       switch (request.type) {
         case "readStoredStats": {
           storedRequests.push(request);
+          if (options.reportFailure) {
+            return {
+              type: "failure",
+              error: { kind: "storage", message: "the store is unreadable" },
+            };
+          }
           return {
             type: "storedStats",
             report: options.report(request),
@@ -262,16 +273,21 @@ it("renders stored totals and coverage while the live reading is still in flight
   ).toContain("est.");
 });
 
-it("re-reads storage once the live reading lands", async () => {
+it("re-reads storage once the live reading lands and renders the fresher report", async () => {
   const { releaseAccount } = installDispatch({
     deferAccount: true,
-    report: (request) =>
-      storedReport(
+    report: (request) => {
+      const base = storedReport(
         "codex",
         "account",
         request.from as string,
         request.to as string,
-      ),
+      );
+      return {
+        ...base,
+        totals: { ...base.totals, tokens: storedRequests.length * 1000 },
+      };
+    },
   });
 
   render(
@@ -285,6 +301,67 @@ it("re-reads storage once the live reading lands", async () => {
   await waitFor(() => {
     expect(storedRequests.length).toBeGreaterThan(before);
   });
+  await waitFor(() => {
+    const text =
+      screen.getByTestId("stats-stored-tokens").textContent ?? "";
+    expect(text.replace(/\D/g, "")).toBe(String((before + 1) * 1000));
+  });
+});
+
+it("refreshes the retained report when the panel mounts again", async () => {
+  Atom.set(statsRangeAtom, { preset: "7d" });
+  let tokens = 1000;
+  installDispatch({
+    report: (request) => {
+      const base = storedReport(
+        "zai",
+        "account",
+        request.from as string,
+        request.to as string,
+      );
+      return { ...base, totals: { ...base.totals, tokens } };
+    },
+  });
+
+  const first = render(
+    createElement(StoredRangePanel, { kind: "zai", source: "account" }),
+  );
+  await screen.findByTestId("stats-stored-tokens");
+  first.unmount();
+
+  tokens = 2000;
+  render(createElement(StoredRangePanel, { kind: "zai", source: "account" }));
+
+  await waitFor(() => {
+    const text =
+      screen.getByTestId("stats-stored-tokens").textContent ?? "";
+    expect(text.replace(/\D/g, "")).toBe("2000");
+  });
+});
+
+it("names a stored read failure instead of spinning or inventing figures", async () => {
+  installDispatch({
+    reportFailure: true,
+    report: (request) =>
+      storedReport(
+        "kimi",
+        "account",
+        request.from as string,
+        request.to as string,
+      ),
+  });
+
+  render(createElement(StoredRangePanel, { kind: "kimi", source: "account" }));
+
+  expect(await screen.findByTestId("stats-stored-unavailable")).toBeTruthy();
+});
+
+it("renders no-data tooltip rows as not reported, never as zero", () => {
+  render(storedTokenText(null));
+  expect(screen.getByText("Not reported")).toBeTruthy();
+  cleanup();
+  render(storedRollingText(undefined));
+  expect(screen.getByText("Not reported")).toBeTruthy();
 });
 
 it("asks the database for the new range when a preset changes", async () => {
