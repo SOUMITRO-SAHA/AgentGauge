@@ -798,6 +798,19 @@ export interface DispatchFixtures {
    */
   readonly codexLocalUsage?: Record<string, unknown>;
   /**
+   * Stored-history reports for `readStoredStats`, keyed by provider kind.
+   * The report crosses whole; the arm answers it whatever range was asked, so
+   * a spec shapes its fixture for the range it drives. Absent means the empty
+   * report (no stored days, empty coverage) echoing the request.
+   */
+  readonly storedStatsByProvider?: Record<string, Record<string, unknown>>;
+  /**
+   * Stored-history reports keyed by `${provider}:${source}` (for example
+   * `"zai:account"`), taking precedence over `storedStatsByProvider` when a
+   * spec needs the two lenses to answer differently.
+   */
+  readonly storedStatsByLens?: Record<string, Record<string, unknown>>;
+  /**
    * The scheduled-kickoff fixtures: whether the platform scheduler is
    * supported and installed, which kinds start opted in, and how far ahead
    * the next scheduled attempt sits. Absent means supported, not installed,
@@ -1055,6 +1068,52 @@ async function installDispatchOnce(fixtures: DispatchFixtures) {
               request.provider === "codex"
                 ? (data.codexLocalUsage ?? null)
                 : null,
+          };
+        }
+        case "readStoredStats": {
+          const perLens =
+            data.storedStatsByLens?.[
+              `${request.provider as string}:${request.source as string}`
+            ];
+          const perProvider =
+            data.storedStatsByProvider?.[request.provider as string];
+          const report = perLens ?? perProvider;
+          if (report) {
+            return { type: "storedStats", report };
+          }
+          return {
+            type: "storedStats",
+            report: {
+              provider: request.provider,
+              source: request.source,
+              from: request.from,
+              to: request.to,
+              totals: {
+                tokens: 0,
+                requests: null,
+                sessions: null,
+                peakDailyTokens: null,
+                promptTokens: null,
+                cachedTokens: null,
+              },
+              days: [],
+              modelDays: [],
+              models: [],
+              coverage: {
+                provider: request.provider,
+                source: request.source,
+                lastFetchedAt: null,
+                firstDay: null,
+                lastDay: null,
+                backfillCursor: null,
+                headlineTokens: null,
+                headlineRequests: null,
+                windowDays: null,
+                windowPromptTokens: null,
+                windowCachedTokens: null,
+                windowHitRate: null,
+              },
+            },
           };
         }
         case "providerStatus":
@@ -1952,6 +2011,76 @@ export function zaiAccountUsage() {
       cachedPromptTokens: 15594000000,
     },
     local: null,
+  };
+}
+
+/**
+ * A stored-history report for Z.AI's account lens, shaped like the
+ * `storedStats` response would carry it. Days are fixed calendar dates; a
+ * range spec driving presets computes its own dates against the real clock
+ * and builds the report it needs instead.
+ */
+export function zaiStoredStats() {
+  return {
+    provider: "zai",
+    source: "account",
+    from: "2026-10-01",
+    to: "2026-10-31",
+    totals: {
+      tokens: 1745000000,
+      requests: null,
+      sessions: null,
+      peakDailyTokens: 1470000000,
+      promptTokens: null,
+      cachedTokens: null,
+    },
+    days: [
+      {
+        day: "2026-10-08",
+        tokens: 1470000000,
+        requests: null,
+        promptTokens: null,
+        cachedTokens: null,
+        outputTokens: null,
+        sessions: null,
+      },
+      {
+        day: "2026-10-09",
+        tokens: 275000000,
+        requests: null,
+        promptTokens: null,
+        cachedTokens: null,
+        outputTokens: null,
+        sessions: null,
+      },
+    ],
+    modelDays: [
+      { day: "2026-10-08", modelId: "glm-5.3", tokens: 900000000, requests: null },
+      {
+        day: "2026-10-09",
+        modelId: "glm-5.3-flash",
+        tokens: 275000000,
+        requests: null,
+      },
+    ],
+    models: [
+      { modelId: "glm-5.3", tokens: 900000000, requests: null },
+      { modelId: "glm-5.3-flash", tokens: 847000000, requests: null },
+    ],
+    coverage: {
+      provider: "zai",
+      source: "account",
+      lastFetchedAt: 1791561935000,
+      firstDay: "2026-10-08",
+      lastDay: "2026-10-09",
+      backfillCursor: null,
+      headlineTokens: 21700000000,
+      headlineRequests: 10419,
+      windowDays: 30,
+      windowPromptTokens: 16000000000,
+      windowCachedTokens: 15594000000,
+      windowHitRate: 0.9747,
+    },
   };
 }
 

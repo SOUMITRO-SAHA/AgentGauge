@@ -120,6 +120,44 @@ export function localUsageForAtom(kind: Ipc.ProviderKind) {
   return atom;
 }
 
+const storedStatsByRange = new Map<
+  string,
+  ReturnType<typeof makeStoredStatsAtom>
+>();
+
+function makeStoredStatsAtom(
+  kind: Ipc.ProviderKind,
+  source: Ipc.StatsSource,
+  from: string,
+  to: string,
+) {
+  return Atom.setIdleTTL(Infinity)(
+    runtime.atom(() => Ipc.getStoredStats(kind, source, from, to)),
+  );
+}
+
+/**
+ * The session-retained stored-history report for one provider, lens and range.
+ *
+ * Keyed by the whole question — provider, lens and both day bounds — because a
+ * different range is a different answer, and returning to a range already asked
+ * renders instantly while a refresh runs underneath.
+ */
+export function storedStatsForAtom(
+  kind: Ipc.ProviderKind,
+  source: Ipc.StatsSource,
+  from: string,
+  to: string,
+) {
+  const key = `${kind}:${source}:${from}:${to}`;
+  let atom = storedStatsByRange.get(key);
+  if (atom === undefined) {
+    atom = makeStoredStatsAtom(kind, source, from, to);
+    storedStatsByRange.set(key, atom);
+  }
+  return atom;
+}
+
 /**
  * The scheduled kickoff state for every connected plan, retained for the
  * session.
