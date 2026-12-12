@@ -84,7 +84,16 @@ export const config: WebdriverIO.Config = {
   waitforTimeout: 10_000,
   connectionRetryTimeout: 120_000,
   framework: "mocha",
-  reporters: ["spec"],
+  reporters: [
+    "spec",
+    [
+      "junit",
+      {
+        outputDir: path.join(here, "..", "..", ".temp", "testing", "junit"),
+        outputFile: "wdio.xml",
+      },
+    ],
+  ],
 
   onPrepare() {
     // Start the app as a returning user. Specs that exercise first-run
