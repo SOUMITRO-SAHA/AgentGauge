@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 
 import * as Ipc from "~/lib/ipc";
 import { loadPriceList } from "~/lib/pricing";
+import type { StatsRangeSelection } from "~/lib/stats-analytics";
 import { DEFAULT_ROUTE, type Route } from "~/lib/navigation";
 
 /**
@@ -221,6 +222,17 @@ export const priceListAtom = Atom.setIdleTTL(Infinity)(
  * answering it should not require knowing which provider runs first.
  */
 export const statsTabAtom = Atom.make("all");
+
+/**
+ * Which stored-history range the Stats panels are showing.
+ *
+ * One selection for the whole screen: the range is a question about the
+ * user's history, not about one provider, so switching plans keeps the same
+ * span instead of re-asking per tab. Presets resolve against the day they
+ * are read on; a custom selection carries its own day keys.
+ */
+export const statsRangeAtom =
+  Atom.make<StatsRangeSelection>({ preset: "30d" });
 
 /** The Codex account's plan tier. */
 export const planAtom = runtime.atom(Ipc.getPlan("codex"));

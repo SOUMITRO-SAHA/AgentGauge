@@ -52,6 +52,7 @@ import {
   usageForAtom,
 } from "~/atoms";
 import { PANEL, PanelHeader } from "~/components/dashboard/panel";
+import { StoredRangePanel } from "~/components/usage/stored-range-panel";
 import { VolumeAccessDialog } from "~/components/permissions/volume-access-gate";
 import { FreshnessPill } from "~/components/usage/provider-status-card";
 import { Badge } from "~/components/ui/badge";
@@ -685,6 +686,7 @@ function StatsTabBody({ tab }: { readonly tab: UsageTab }) {
   if (tab.kind === "codex") {
     return (
       <div className="flex flex-col gap-4">
+        <StoredRangePanel kind="codex" source="account" />
         <CodexActivity />
         <PlanReading kind={tab.kind} label={tab.label} />
       </div>
@@ -694,6 +696,7 @@ function StatsTabBody({ tab }: { readonly tab: UsageTab }) {
   if (tab.kind === "antigravity") {
     return (
       <div className="flex flex-col gap-4">
+        <StoredRangePanel kind="antigravity" source="local" />
         <AntigravityActivity />
         <PlanReading kind={tab.kind} label={tab.label} />
       </div>
@@ -703,6 +706,10 @@ function StatsTabBody({ tab }: { readonly tab: UsageTab }) {
   if (TOKEN_HISTORY_PROVIDERS.includes(tab.kind)) {
     return (
       <div className="flex flex-col gap-4">
+        <StoredRangePanel
+          kind={tab.kind}
+          source={tab.kind === "zai" ? "account" : "local"}
+        />
         <PlanAnalytics kind={tab.kind} label={tab.label} />
         <PlanReading kind={tab.kind} label={tab.label} />
       </div>
