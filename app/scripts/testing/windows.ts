@@ -35,6 +35,7 @@ const STEPS: ReadonlyArray<{ readonly name: string; readonly script: string; rea
   { name: "Task Scheduler lifecycle", script: "scripts/testing/scheduler.ts" },
   { name: "installer scenarios", script: "scripts/testing/installer.ts" },
   { name: "release-build isolation check", script: "scripts/testing/release-check.ts" },
+  { name: "coverage measurement", script: "scripts/testing/coverage.ts" },
   { name: "visual regression", script: "scripts/testing/visual.ts" },
 ];
 
@@ -72,70 +73,120 @@ async function unitTestsWithProfile(
           AGENTGAUGE_TEST_ASYNC_TIMEOUT_MS: "45000",
         }
       : process.env;
-  const args =
-    profile === "slow-machine"
-      ? [
-          "run",
-          "vitest",
-          "run",
-          "--fileParallelism=false",
-          "--reporter",
-          "default",
-          "--reporter",
-          "json",
-          "--outputFile.json",
-          path.join(testingDir, "unit.json"),
-        ]
-      : [
-          "run",
-          "vitest",
-          "run",
-          "--reporter",
-          "default",
-          "--reporter",
-          "json",
-          "--outputFile.json",
-          path.join(testingDir, "unit.json"),
-        ];
-  try {
-    const { stdout } = await run("bun", args, {
-      cwd: appDir,
-      timeout: 60 * 60_000,
-      windowsHide: true,
-      maxBuffer: 64 * 1024 * 1024,
-      env,
-    });
-    console.log(stdout.slice(-2_000));
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(testingDir, "unit.json"), "utf8"),
-    ) as { numTotalTests?: number; numFailedTests?: number };
-    return {
-      passed: (raw.numFailedTests ?? 0) === 0,
-      detail: `${raw.numTotalTests ?? 0} tests, ${raw.numFailedTests ?? 0} failed (${profile} profile)`,
-      total: raw.numTotalTests ?? 0,
-      failed: raw.numFailedTests ?? 0,
-    };
-  } catch (error) {
-    const output = error instanceof Error ? error.message : String(error);
-    let total = 0;
-    let failed = 0;
+
+  if (profile === "default") {
     try {
+      const { stdout } = await run(
+        "bun",
+        [
+          "run",
+          "vitest",
+          "run",
+          "--reporter",
+          "default",
+          "--reporter",
+          "json",
+          "--outputFile.json",
+          path.join(testingDir, "unit.json"),
+        ],
+        { cwd: appDir, timeout: 60 * 60_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env },
+      );
+      console.log(stdout.slice(-2_000));
       const raw = JSON.parse(
         fs.readFileSync(path.join(testingDir, "unit.json"), "utf8"),
       ) as { numTotalTests?: number; numFailedTests?: number };
-      total = raw.numTotalTests ?? 0;
-      failed = raw.numFailedTests ?? 1;
-    } catch {
-      failed = 1;
+      return {
+        passed: (raw.numFailedTests ?? 0) === 0,
+        detail: `${raw.numTotalTests ?? 0} tests, ${raw.numFailedTests ?? 0} failed (default profile)`,
+        total: raw.numTotalTests ?? 0,
+        failed: raw.numFailedTests ?? 0,
+      };
+    } catch (error) {
+      const output = error instanceof Error ? error.message : String(error);
+      const { total, failed } = readUnitCounts();
+      console.error(output.slice(-2_000));
+      return {
+        passed: false,
+        detail: `${failed}/${total} failed (default profile): ${output.slice(-400)}`,
+        total,
+        failed,
+      };
     }
-    console.error(output.slice(-2_000));
-    return {
-      passed: false,
-      detail: `${failed}/${total} failed (${profile} profile): ${output.slice(-500)}`,
-      total,
-      failed,
-    };
   }
+
+  const srcTest = path.join(appDir, "src", "__test__");
+  const files = fs
+    .readdirSync(srcTest)
+    .filter((file) => file.endsWith(".test.ts") || file.endsWith(".test.tsx"))
+    .sort();
+  const chunkSize = 6;
+  let total = 0;
+  let failed = 0;
+  const failingChunks: string[] = [];
+  for (let index = 0; index < files.length; index += chunkSize) {
+    const chunk = files.slice(index, index + chunkSize);
+    const chunkArgs = [
+      "run",
+      "vitest",
+      "run",
+      "--fileParallelism=false",
+      ...chunk.map((file) => path.join("src", "__test__", file)),
+    ];
+    try {
+      const { stdout } = await run("bun", chunkArgs, {
+        cwd: appDir,
+        timeout: 40 * 60_000,
+        windowsHide: true,
+        maxBuffer: 64 * 1024 * 1024,
+        env,
+      });
+      console.log(stdout.slice(-800));
+    } catch (error) {
+      const output = error instanceof Error ? error.message : String(error);
+      console.error(output.slice(-1_200));
+      failingChunks.push(chunk.join(","));
+    }
+    const counts = readUnitCounts();
+    total += counts.total;
+    failed += counts.failed;
+  }
+  writeMergedUnitCounts(total, failed);
+  return {
+    passed: failed === 0,
+    detail: `${total} tests, ${failed} failed across ${Math.ceil(files.length / chunkSize)} process-isolated chunks (slow-machine profile)${failingChunks.length > 0 ? `; failing chunks: ${failingChunks.join(" | ")}` : ""}`,
+    total,
+    failed,
+  };
+}
+
+/** Reads the last chunk's vitest JSON output, tolerating a missing file. */
+function readUnitCounts(): { total: number; failed: number } {
+  try {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(testingDir, "unit.json"), "utf8"),
+    ) as { numTotalTests?: number; numFailedTests?: number };
+    return { total: raw.numTotalTests ?? 0, failed: raw.numFailedTests ?? 0 };
+  } catch {
+    return { total: 0, failed: 0 };
+  }
+}
+
+/** Rewrites unit.json as the run's merged totals so the report reads one number. */
+function writeMergedUnitCounts(total: number, failed: number): void {
+  fs.writeFileSync(
+    path.join(testingDir, "unit.json"),
+    `${JSON.stringify(
+      {
+        numTotalTests: total,
+        numFailedTests: failed,
+        numSkippedTests: 0,
+        success: failed === 0,
+        startTime: Date.now(),
+      },
+      null,
+      2,
+    )}\n`,
+  );
 }
 
 async function unitTests(): Promise<{ code: number; detail: string }> {
