@@ -826,6 +826,7 @@ export const AppRequest = Schema.Union([
     from: Schema.String,
     to: Schema.String,
   }),
+  Schema.Struct({ type: Schema.Literal("clearStoredStats") }),
   Schema.Struct({ type: Schema.Literal("readPlan"), provider: ProviderKind }),
   Schema.Struct({
     type: Schema.Literal("sendPing"),
@@ -912,6 +913,7 @@ export const AppResponse = Schema.Union([
   Schema.Struct({ type: Schema.Literal("accountUsage"), usage: AccountUsage }),
   Schema.Struct({ type: Schema.Literal("localUsage"), usage: Schema.NullOr(LocalUsage) }),
   Schema.Struct({ type: Schema.Literal("storedStats"), report: StoredStatsReport }),
+  Schema.Struct({ type: Schema.Literal("storedStatsCleared") }),
   Schema.Struct({ type: Schema.Literal("plan"), plan: Schema.NullOr(PlanKind) }),
   Schema.Struct({ type: Schema.Literal("ping"), outcome: PingOutcome }),
   Schema.Struct({
@@ -1138,6 +1140,14 @@ export const getStoredStats = (
 ) =>
   request({ type: "readStoredStats", provider, source, from, to }).pipe(
     Effect.map((response) => expectType(response, "storedStats").report),
+  );
+
+/** Deletes all stored usage history on this device. Live readings are unaffected. */
+export const clearStoredStats = () =>
+  request({ type: "clearStoredStats" }).pipe(
+    Effect.map((response) => {
+      expectType(response, "storedStatsCleared");
+    }),
   );
 
 /** Reads the account plan tier, which an API-key account does not have. */

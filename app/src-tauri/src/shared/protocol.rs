@@ -97,6 +97,11 @@ pub enum AppRequest {
         from: String,
         to: String,
     },
+    /// Deletes all stored usage history for every provider and lens.
+    ///
+    /// The user's deletion control for the on-device stats store: live
+    /// readings are untouched, and history rebuilds from future fetches.
+    ClearStoredStats,
     /// Reads the account plan tier, which an API-key account does not have.
     ReadPlan {
         provider: ProviderKind,
@@ -207,6 +212,7 @@ impl AppRequest {
             Self::ReadAccountUsage { .. } => "readAccountUsage",
             Self::ReadLocalUsage { .. } => "readLocalUsage",
             Self::ReadStoredStats { .. } => "readStoredStats",
+            Self::ClearStoredStats => "clearStoredStats",
             Self::ReadPlan { .. } => "readPlan",
             Self::SendPing { .. } => "sendPing",
             Self::AutomationState => "automationState",
@@ -276,6 +282,8 @@ pub enum AppResponse {
     StoredStats {
         report: RangeReport,
     },
+    /// The stored history was deleted at the user's request.
+    StoredStatsCleared,
     Plan {
         plan: Option<PlanKind>,
     },
@@ -503,6 +511,25 @@ mod tests {
     }
 
     #[test]
+    fn clear_stored_stats_round_trips_through_the_envelope() {
+        let request = AppRequest::ClearStoredStats;
+        let json = serde_json::to_string(&request).expect("serializes");
+        assert_eq!(json, r#"{"type":"clearStoredStats"}"#);
+        assert_eq!(
+            serde_json::from_str::<AppRequest>(&json).expect("deserializes"),
+            request
+        );
+        assert_eq!(request.name(), "clearStoredStats");
+
+        let response = serde_json::to_value(AppResponse::StoredStatsCleared).expect("serializes");
+        assert_eq!(response["type"], "storedStatsCleared");
+        assert_eq!(
+            serde_json::from_value::<AppResponse>(response).expect("deserializes"),
+            AppResponse::StoredStatsCleared
+        );
+    }
+
+    #[test]
     fn an_unknown_request_is_rejected_rather_than_defaulted() {
         // Silently defaulting an unknown capability would make a client bug look
         // like a working one.
@@ -574,6 +601,7 @@ mod tests {
             AppRequest::SystemWidgetStatus,
             AppRequest::VolumeAccess,
             AppRequest::GrantVolumeAccess,
+            AppRequest::ClearStoredStats,
         ];
         let mut names: Vec<&str> = all.iter().map(AppRequest::name).collect();
         let count = names.len();
@@ -689,6 +717,7 @@ mod tests {
             AppRequest::SystemWidgetStatus,
             AppRequest::VolumeAccess,
             AppRequest::GrantVolumeAccess,
+            AppRequest::ClearStoredStats,
         ];
         for request in &all {
             let json = serde_json::to_value(request).expect("serializes");

@@ -154,6 +154,17 @@ describe("StoredStats", () => {
     }
   });
 
+  it("decodes the clear request and its cleared response", () => {
+    const request = Schema.decodeUnknownSync(Ipc.AppRequest)({
+      type: "clearStoredStats",
+    });
+    expect(request.type).toBe("clearStoredStats");
+    const response = Schema.decodeUnknownSync(Ipc.AppResponse)({
+      type: "storedStatsCleared",
+    });
+    expect(response.type).toBe("storedStatsCleared");
+  });
+
   it("decodes a readStoredStats request and rejects an unknown lens", () => {
     const decoded = Schema.decodeUnknownSync(Ipc.AppRequest)({
       type: "readStoredStats",

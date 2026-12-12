@@ -190,6 +190,11 @@ fn handle(request: AppRequest, state: &AppState, app: &AppHandle) -> Result<AppR
             report: state.stats.range(provider, source, &from, &to)?,
         }),
 
+        AppRequest::ClearStoredStats => {
+            state.stats.clear()?;
+            Ok(AppResponse::StoredStatsCleared)
+        }
+
         AppRequest::ReadPlan { provider } => Ok(AppResponse::Plan {
             plan: state.registry.plan(provider)?,
         }),
@@ -728,6 +733,7 @@ mod tests {
             AppRequest::ReadAccountUsage {
                 provider: ProviderKind::Codex,
             },
+            AppRequest::ClearStoredStats,
             AppRequest::ReadPlan {
                 provider: ProviderKind::Codex,
             },

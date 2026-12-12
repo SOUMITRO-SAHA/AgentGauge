@@ -34,6 +34,7 @@ import {
   nowAtom,
   priceListAtom,
   statsRangeAtom,
+  storedStatsEpochAtom,
   storedStatsForAtom,
 } from "~/atoms";
 import { PANEL, PanelHeader } from "~/components/dashboard/panel";
@@ -98,7 +99,14 @@ export function StoredRangePanel({
   const today = dayKeyOfTimestamp(now);
   const range = resolveRange(selection, today);
 
-  const storedAtom = storedStatsForAtom(kind, source, range.from, range.to);
+  const epoch = useAtomValue(storedStatsEpochAtom);
+  const storedAtom = storedStatsForAtom(
+    kind,
+    source,
+    range.from,
+    range.to,
+    epoch,
+  );
   const stored = useAtomValue(storedAtom);
   const refreshStored = useAtomRefresh(storedAtom);
 

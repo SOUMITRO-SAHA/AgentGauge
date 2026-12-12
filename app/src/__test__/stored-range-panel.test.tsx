@@ -26,6 +26,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { statsRangeAtom } from "~/atoms";
+import { StoredHistoryPanel } from "~/components/settings/stored-history-panel";
 import {
   StoredRangePanel,
   storedRollingText,
@@ -200,6 +201,9 @@ function installDispatch(options: {
         }
         case "readLocalUsage":
           return { type: "localUsage", usage: null };
+        case "clearStoredStats":
+          storedRequests.push(request);
+          return { type: "storedStatsCleared" };
         default:
           return {
             type: "failure",
@@ -354,6 +358,31 @@ it("names a stored read failure instead of spinning or inventing figures", async
   render(createElement(StoredRangePanel, { kind: "kimi", source: "account" }));
 
   expect(await screen.findByTestId("stats-stored-unavailable")).toBeTruthy();
+});
+
+it("deletes stored history from Settings only after confirmation", async () => {
+  installDispatch({
+    report: (request) =>
+      storedReport(
+        "zai",
+        "account",
+        request.from as string,
+        request.to as string,
+      ),
+  });
+
+  render(createElement(StoredHistoryPanel));
+  fireEvent.click(
+    await screen.findByTestId("settings-delete-stored-history"),
+  );
+  fireEvent.click(
+    await screen.findByTestId("settings-delete-stored-confirm"),
+  );
+
+  expect(await screen.findByTestId("stored-history-deleted")).toBeTruthy();
+  expect(
+    storedRequests.some((request) => request.type === "clearStoredStats"),
+  ).toBe(true);
 });
 
 it("renders no-data tooltip rows as not reported, never as zero", () => {

@@ -1116,6 +1116,8 @@ async function installDispatchOnce(fixtures: DispatchFixtures) {
             },
           };
         }
+        case "clearStoredStats":
+          return { type: "storedStatsCleared" };
         case "providerStatus":
           return {
             type: "providerStatuses",

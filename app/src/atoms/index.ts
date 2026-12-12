@@ -138,19 +138,29 @@ function makeStoredStatsAtom(
 }
 
 /**
+ * Bumped every time the stored history is deleted, invalidating every
+ * retained report at once: panels key their atoms by epoch, so the next
+ * render asks the (now empty) store again instead of serving the deleted
+ * history from session memory.
+ */
+export const storedStatsEpochAtom = Atom.make(0);
+
+/**
  * The session-retained stored-history report for one provider, lens and range.
  *
- * Keyed by the whole question — provider, lens and both day bounds — because a
- * different range is a different answer, and returning to a range already asked
- * renders instantly while a refresh runs underneath.
+ * Keyed by the whole question — provider, lens, both day bounds and the
+ * deletion epoch — because a different range (or a cleared store) is a
+ * different answer, and returning to a range already asked renders instantly
+ * while a refresh runs underneath.
  */
 export function storedStatsForAtom(
   kind: Ipc.ProviderKind,
   source: Ipc.StatsSource,
   from: string,
   to: string,
+  epoch: number,
 ) {
-  const key = `${kind}:${source}:${from}:${to}`;
+  const key = `${kind}:${source}:${from}:${to}:${epoch}`;
   let atom = storedStatsByRange.get(key);
   if (atom === undefined) {
     atom = makeStoredStatsAtom(kind, source, from, to);

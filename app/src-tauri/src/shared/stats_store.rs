@@ -403,6 +403,29 @@ impl StatsStore {
         read_coverage(&conn, input.provider, input.source)
     }
 
+    /// Deletes every stored day, model row, session row and coverage stamp.
+    ///
+    /// The user's deletion control for the local history this store keeps:
+    /// live readings are untouched, and history simply rebuilds from future
+    /// fetches. One transaction, so a reader never sees a half-cleared store.
+    pub fn clear(&self) -> Result<(), Error> {
+        let conn = self.database.lock();
+        let txn = conn
+            .unchecked_transaction()
+            .map_err(|err| storage_error("Could not clear stored usage stats", err))?;
+        for table in [
+            "stats_day",
+            "stats_model_day",
+            "stats_session_day",
+            "stats_coverage",
+        ] {
+            txn.execute(&format!("DELETE FROM {table}"), [])
+                .map_err(|err| storage_error("Could not clear stored usage stats", err))?;
+        }
+        txn.commit()
+            .map_err(|err| storage_error("Could not clear stored usage stats", err))
+    }
+
     /// Stores one provider account reading, or nothing when it reported no
     /// figures at all.
     ///
@@ -2114,6 +2137,56 @@ mod tests {
         assert_eq!(report.days[0].tokens, 120);
         assert_eq!(report.days[0].prompt_tokens, Some(80));
         assert_eq!(report.days[0].cached_tokens, Some(30));
+    }
+
+    #[test]
+    fn clearing_the_store_removes_every_lens_and_starts_fresh() {
+        let store = store();
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 100)]))
+            .expect("stores account");
+        store
+            .record(ReadingInput {
+                session_days: vec![SessionDayStat {
+                    day: "2026-10-12".into(),
+                    sessions: 3,
+                }],
+                ..ReadingInput::new(ProviderKind::Codex, StatsSource::Local, NOW)
+            })
+            .expect("stores local sessions");
+
+        store.clear().expect("clears");
+
+        let account = store
+            .range(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads account");
+        assert!(account.days.is_empty());
+        assert_eq!(
+            account.coverage,
+            Coverage::empty(ProviderKind::Zai, StatsSource::Account)
+        );
+        let local = store
+            .coverage(ProviderKind::Codex, StatsSource::Local)
+            .expect("reads local coverage");
+        assert_eq!(local.first_day, None);
+
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-13", 40)]))
+            .expect("stores again after clearing");
+        let report = store
+            .range(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                "2026-10-01",
+                "2026-10-31",
+            )
+            .expect("reads again");
+        assert_eq!(report.days.len(), 1);
     }
 
     #[test]
