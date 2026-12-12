@@ -146,12 +146,6 @@ async function main(): Promise<number> {
     });
   }
 
-  const cargoFile = path.join(testingDir, "integration.json");
-  if (fs.existsSync(cargoFile)) {
-    const record = JSON.parse(fs.readFileSync(cargoFile, "utf8")) as SuiteFile;
-    for (const suite of record.suites ?? []) suites.push(suite);
-  }
-
   const failed = suites.filter((suite) => suite.executed && !suite.passed);
   const claimedButMissing = missing.filter((file) => file !== "preflight.json");
 

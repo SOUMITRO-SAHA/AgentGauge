@@ -166,7 +166,7 @@ async function main(): Promise<number> {
           failed: 0,
           skipped: 0,
           durationMs: 0,
-          detail: `BLOCKED: this session has no taskbar/notification area (${taskbar.detail}); the tray icon exists but has no visible host. Verified via window-station enumeration. The scenario is implemented and runs unblocked wherever a taskbar exists.`,
+          detail: `BLOCKED: this session has no taskbar/notification area (${taskbar.detail || "no Shell_TrayWnd or XamlExplorerHostIslandWindow window in this station"}); the tray icon exists but has no visible host. Verified via window-station enumeration. The scenario is implemented and runs unblocked wherever a taskbar exists.`,
           evidence: ".temp/testing/native-windows/desktop.png",
         },
       ],
