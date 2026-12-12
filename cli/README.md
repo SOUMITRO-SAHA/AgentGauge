@@ -193,6 +193,33 @@ Windows, a POSIX pty on macOS), asserts on rendered frames, sends keys,
 resizes, and verifies clean terminal restoration — the same standard the
 desktop e2e suite holds the GUI to.
 
+## Feature-to-test traceability
+
+| # | Feature | Desktop | Terminal TUI | CLI | Tests |
+|---|---|---|---|---|---|
+| F1 | Provider usage overview (5h/weekly bars, countdowns, freshness) | Home | Usage screen (`1`) | `usage`, `usage --provider`, `status` | `cli.test.ts` (formatting, provenance), `lines.test.ts`, PTY `renders_navigates…` |
+| F2 | Provider status / CLI detection | Settings/Usage | Stats screen rows; palette refresh | `providers list`, `doctor` | `cli.test.ts`, PTY `…json_against_a_live_host` |
+| F3 | Connected coding plans (OpenCode catalog) | Usage tabs | Usage freshness detail | `providers list --json` | PTY live-host (subscription in JSON) |
+| F4 | Account activity (tokens, streaks, models, daily chart) | Stats | Stats screen (`2`) | `stats [--provider]` | `store.test.ts` (per-provider cache), live smoke |
+| F5 | Read-only process + storage insights | Processes | Processes screen (`3`) | `processes [--json]` | `store.test.ts` (load-once), Rust `process_insights` suite |
+| F6 | Rollover monitors (start/stop, persisted) | Automation | Automation view + palette toggle with confirm | `automation status` | `store.test.ts`, `ipc_host` write-isolation test |
+| F7 | Scheduled kickoff (quota-spending opt-in) | Automation | **Read-only by design** — status only; opt-in stays behind the desktop's model/effort pickers | `automation status` | `commands.rs` boundary tests |
+| F8 | Settings: build facts, links, update channel | Settings | Settings screen (`5`) | `doctor --json`, `status` | `cli.test.ts`, live smoke |
+| F9 | Onboarding (initialize without the desktop) | Startup flow | Settings status + palette finish/dismiss with confirm | — | `store.test.ts` (onboarding persists) |
+| F10 | Command palette (central action registry) | — | `Ctrl+P` | — | `palette.ts` filter unit logic; PTY navigation |
+| F11 | Multiple clients, one truth | GUI in-process | ✓ | ✓ | PTY `two_clients…`; Rust single-flight tests |
+| F12 | Service lifecycle (discover → connect → spawn → idle-out) | Background service | ✓ | ✓ | `endpoint.test.ts`, `ipc_host` idle/idempotence tests, PTY offline test |
+| F13 | JSON contract for agents (`--json`, exit codes, stderr errors) | — | — | ✓ | `cli.test.ts`, PTY JSON + offline tests |
+| F14 | Themes (dark/light, non-colour signalling) | — | `Ctrl+T` | — | `theme.ts` tokens; widgets carry words not just colour |
+| F15 | Widget placement status | Settings | Deliberately excluded: the macOS widget is placed by the system gallery; its status lives in the desktop | — | Documented rationale (see "Known limitations") |
+| F16 | Native tray (Windows) | ✓ | Deliberately excluded: a GUI-only surface; all its data is available via `usage`/`processes` | same | — |
+
+Excluded features and rationale: F15/F16 are OS GUI surfaces with no terminal
+analogue; the underlying **data** they display is fully exposed through the
+CLI and the Settings screen. Kickoff opt-in (F7) is deliberately not
+replicated: it spends quota, and this build keeps that decision behind the
+desktop's model/effort pickers rather than duplicating a consent flow.
+
 ## Known limitations
 
 - `@bettertui/react` is not published (npm 404); the vanilla `@bettertui/core`
