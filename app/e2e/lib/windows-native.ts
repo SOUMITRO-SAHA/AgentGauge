@@ -70,6 +70,18 @@ function parseJson<T>(stdout: string): T {
   return JSON.parse(stdout.slice(from)) as T;
 }
 
+/**
+ * Wraps a parsed PowerShell value in an array when needed.
+ *
+ * `ConvertTo-Json` serializes a single-element collection as a bare object,
+ * so every list-returning script must pass through here or a one-match query
+ * collapses into a non-array.
+ */
+function asArray<T>(value: T | readonly T[] | undefined): readonly T[] {
+  if (value === undefined || value === null) return [];
+  return Array.isArray(value) ? value : [value as T];
+}
+
 const FIND_AGENTGAUGE_WINDOWS = `
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -365,12 +377,13 @@ export async function listAgentGaugeWindows(): Promise<readonly NativeWindow[]> 
   const stdout = await runScript("find-windows.ps1", FIND_AGENTGAUGE_WINDOWS);
   const trimmed = stdout.trim();
   if (trimmed.length === 0) return [];
-  return parseJson<readonly NativeWindow[]>(trimmed);
+  return asArray(parseJson<NativeWindow | readonly NativeWindow[]>(trimmed));
 }
 
 export async function trayStatus(): Promise<{ trayFound: boolean; matches: readonly TrayElement[] }> {
   const stdout = await runScript("dump-tray.ps1", DUMP_TRAY);
-  return parseJson(stdout);
+  const parsed = parseJson<{ trayFound: boolean; matches: readonly TrayElement[] }>(stdout);
+  return { trayFound: parsed.trayFound, matches: asArray(parsed.matches) };
 }
 
 /**
@@ -388,7 +401,11 @@ export async function trayAction(
   const args = ["-Action", action, "-Item", item];
   if (screenshotPath) args.push("-ScreenshotPath", screenshotPath);
   const stdout = await runScript("tray-action.ps1", INVOKE_TRAY_MENU, args);
-  return parseJson(stdout);
+  const parsed = parseJson<Record<string, unknown>>(stdout);
+  if (Array.isArray(parsed.items) || parsed.items === undefined || parsed.items === null) {
+    return parsed;
+  }
+  return { ...parsed, items: [parsed.items] };
 }
 
 export async function screenshotWindowByTitle(

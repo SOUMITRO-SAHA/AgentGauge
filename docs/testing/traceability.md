@@ -151,13 +151,13 @@ Rust 1.99.1 (pin 1.97.1 resolves), display 1536x864.
 | WIN-8 | `AgentGaugeBackground` ONLOGON registration (Register-ScheduledTask) | `background/agent.rs` | win32 | sched | `scheduler.ts` test-owned task lifecycle | Pending | sched run |
 | WIN-9 | Service single-instance mutex | `background/mod.rs` | win32 | sched | second `background-service` exits (mutex) | Pending | sched run |
 | WIN-10 | GUI delegates to service only when installed AND running | `windows_should_delegate` | win32 | rust + sched | delegation truth table; live probe | Pending | sched run |
-| WIN-11 | NSIS silent install → isolated dir → files+version verified | NSIS bundle | win32 | inst | `installer.ts` nsis scenario | Pending | installer run |
-| WIN-12 | Installed release exe launches with sandboxed APPDATA, renders UI | release binary | win32 | inst + uia | `installer.ts` launch → `windows-native` window/screenshot | Pending | installer run |
-| WIN-13 | NSIS uninstall (isolated install) removes files | NSIS uninstaller | win32 | inst | `installer.ts` uninstall check | Pending | installer run |
-| WIN-14 | MSI build + install | WiX bundle | win32 | inst | `installer.ts` msi scenario | Pending | installer run (elevation may block — record honestly) |
+| WIN-11 | NSIS silent install → isolated dir → files+version verified | NSIS bundle | win32 | inst | `installer.ts` nsis scenario | Passed | 2026-12-12 run4: isolated Unicode+space dir, exe 0.3.0, uninstaller present; requires verbatim `/D=` args |
+| WIN-12 | Installed release exe launches with sandboxed APPDATA, renders UI | release binary | win32 | inst + uia | `installer.ts` launch → window + 1218x947 screenshot | Passed | run4: window seen via UIA; APPDATA-only redirection (HOME/USERPROFILE redirection panics tauri-plugin-http — recorded) |
+| WIN-13 | NSIS uninstall (isolated install) removes files | NSIS uninstaller | win32 | inst | `installer.ts` uninstall check | Passed | run4 |
+| WIN-14 | MSI build + install | WiX bundle | win32 | inst | `installer.ts` msi scenario | Blocked | MSI build verified (5.93 MiB); silent isolated install impossible on this machine — the MSI resolves INSTALLDIR via AppSearch on the existing `InstallDir` registry value, overriding command-line properties, which would install over the production location; the scenario detects this and refuses to run it (requires a machine without a prior install or an elevated context) |
 | WIN-15 | WebView2 runtime present (downloadBootstrapper would install) | environment | win32 | preflight | `test:preflight` webview2 check | Passed | preflight 2026-12-12 |
-| WIN-16 | Unicode/space paths in data dir | release build | win32 | inst | sandbox dir with unicode+spaces | Pending | installer run |
-| WIN-17 | Release build ships no test interfaces (no wdio plugin, no port 4445) | `lib.rs` cfg(debug_assertions) | all | release-check | release binary probe (port + strings) | Pending | release-check |
+| WIN-16 | Unicode/space paths in data dir | release build | win32 | inst | sandbox dir with unicode+spaces | Passed | run4: isolated dir `isolated install AgentGauge-Ω` used for install/launch/uninstall |
+| WIN-17 | Release build ships no test interfaces (no wdio plugin, no port 4445) | `lib.rs` cfg(debug_assertions) | all | release-check | release binary probe (port + strings) | Passed | 4/4: three test-only strings absent; WebDriver port silent with the env var set while the binary runs |
 
 ## 11. Isolation and safety
 

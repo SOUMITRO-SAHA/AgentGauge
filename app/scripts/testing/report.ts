@@ -31,6 +31,7 @@ interface SuiteResult {
   readonly durationMs: number;
   readonly detail: string;
   readonly evidence: string | null;
+  readonly incidents?: readonly string[];
 }
 
 interface RunRecord {
@@ -167,7 +168,7 @@ th{background:#f4f4f5}
 ${suites
   .map(
     (suite) =>
-      `<tr><td>${suite.suite}</td><td class="${suite.passed ? "pass" : "fail"}">${suite.blocked ? "BLOCKED" : suite.passed ? "PASS" : "FAIL"}</td><td>${suite.total}</td><td>${suite.failed}</td><td>${suite.skipped}</td><td>${suite.detail}</td><td>${suite.evidence ?? ""}</td></tr>`,
+      `<tr><td>${suite.suite}</td><td class="${suite.passed ? "pass" : "fail"}">${suite.blocked ? "BLOCKED" : suite.passed ? "PASS" : "FAIL"}</td><td>${suite.total}</td><td>${suite.failed}</td><td>${suite.skipped}</td><td>${suite.detail}${suite.incidents?.length ? `<br/><em>incidents: ${suite.incidents.join("; ")}</em>` : ""}</td><td>${suite.evidence ?? ""}</td></tr>`,
   )
   .join("\n")}
 </table>

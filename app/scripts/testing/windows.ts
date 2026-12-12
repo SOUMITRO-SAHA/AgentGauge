@@ -33,7 +33,7 @@ const STEPS: ReadonlyArray<{ readonly name: string; readonly script: string; rea
   { name: "native e2e suite", script: "wdio", blockedExit: -1 },
   { name: "Windows-native tray verification", script: "scripts/testing/native-windows.ts", blockedExit: 2 },
   { name: "Task Scheduler lifecycle", script: "scripts/testing/scheduler.ts" },
-  { name: "installer scenarios", script: "scripts/testing/installer.ts" },
+  { name: "installer scenarios", script: "scripts/testing/installer.ts", blockedExit: 2 },
   { name: "release-build isolation check", script: "scripts/testing/release-check.ts" },
   { name: "coverage measurement", script: "scripts/testing/coverage.ts" },
   { name: "visual regression", script: "scripts/testing/visual.ts" },

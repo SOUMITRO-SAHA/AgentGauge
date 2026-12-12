@@ -17,6 +17,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { taskControl, taskInfo, taskRegisterFromXml, taskXml } from "../../e2e/lib/windows-native.js";
+
 const appDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const repoRoot = path.dirname(appDir);
 
@@ -63,18 +65,27 @@ async function main(): Promise<number> {
   }
 
   const port = 4471;
+  const productionTaskBefore = await taskInfo("AgentGaugeBackground");
+  let productionTaskXmlPath: string | null = null;
+  if (productionTaskBefore.exists) {
+    try {
+      const xml = await taskXml("AgentGaugeBackground");
+      productionTaskXmlPath = path.join(repoRoot, ".temp", "testing", "release-check-task.xml");
+      fs.writeFileSync(productionTaskXmlPath, xml);
+    } catch {
+      productionTaskXmlPath = null;
+    }
+  }
   const child = spawn(releaseExe, [], {
     env: {
       ...process.env,
       APPDATA: path.join(repoRoot, ".temp", "testing", "release-check-appdata"),
-      USERPROFILE: path.join(repoRoot, ".temp", "testing", "release-check-appdata"),
-      HOME: path.join(repoRoot, ".temp", "testing", "release-check-appdata"),
       TAURI_WEBDRIVER_PORT: String(port),
     },
     stdio: "ignore",
     windowsHide: true,
   });
-  await new Promise((resolve) => setTimeout(resolve, 6_000));
+  await new Promise((resolve) => setTimeout(resolve, 8_000));
   let listening = false;
   try {
     const response = await fetch(`http://127.0.0.1:${port}/status`, {
@@ -93,6 +104,34 @@ async function main(): Promise<number> {
     windowsHide: true,
     stdio: "ignore",
   });
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+
+  const productionTaskAfter = await taskInfo("AgentGaugeBackground");
+  if (
+    productionTaskBefore.exists &&
+    (productionTaskAfter.taskToRun !== productionTaskBefore.taskToRun ||
+      !productionTaskAfter.exists) &&
+    productionTaskXmlPath
+  ) {
+    try {
+      await taskRegisterFromXml("AgentGaugeBackground", productionTaskXmlPath);
+      if (productionTaskBefore.running) {
+        await taskControl("AgentGaugeBackground", "start");
+        await new Promise((resolve) => setTimeout(resolve, 4_000));
+      }
+      checks.push({
+        check: "production background task restored after the release launch",
+        passed: true,
+        detail: `re-registered to ${productionTaskBefore.taskToRun}`,
+      });
+    } catch (error) {
+      checks.push({
+        check: "production background task restored after the release launch",
+        passed: false,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   for (const check of checks) {
     console.log(`${check.passed ? "PASS" : "FAIL"} ${check.check}: ${check.detail}`);
