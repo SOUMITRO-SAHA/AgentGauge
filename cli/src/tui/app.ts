@@ -24,6 +24,8 @@ import { Session } from "../ipc/session";
 import { theme, setTheme, tone } from "./theme";
 import { AppStore, ROUTES, ROUTE_LABELS, routeForNumber, type Route } from "./store";
 import { CommandPalette, type PaletteAction } from "./palette";
+import { ConfirmOverlay } from "./confirm";
+import { providerLabel } from "./lines";
 import { providerRow } from "./widgets";
 
 /** Footer hints, rewritten whenever an overlay changes what keys mean. */
@@ -47,7 +49,7 @@ export class TerminalApp {
   private readonly footer: Text;
   private readonly body: Box;
   private palette: CommandPalette | null = null;
-  private readonly actions: readonly PaletteAction[];
+  private confirm: ConfirmOverlay | null = null;
   private bodyChildren: Box[] = [];
 
   private constructor(
@@ -123,51 +125,17 @@ export class TerminalApp {
       }
     });
 
-    this.actions = [
-      ...ROUTES.map((route) => ({
-        id: `go-${route}`,
-        label: `Go to ${ROUTE_LABELS[route]}`,
-        hint: `Switch to the ${ROUTE_LABELS[route]} screen`,
-        run: () => void this.selectRoute(route),
-      })),
-      {
-        id: "refresh",
-        label: "Refresh usage",
-        hint: "Re-read every provider now",
-        run: () => void this.store.refreshUsage(),
-      },
-      {
-        id: "refresh-processes",
-        label: "Refresh processes",
-        hint: "Re-read the process report",
-        run: () => void this.store.loadProcesses(),
-      },
-      {
-        id: "theme",
-        label: "Toggle theme",
-        hint: "Switch between dark and light colours",
-        run: () => this.toggleTheme(),
-      },
-      {
-        id: "help",
-        label: "Help",
-        hint: "Show what every key does",
-        run: () => this.showHelp(),
-      },
-      {
-        id: "quit",
-        label: "Quit",
-        hint: "Leave the terminal app (the service keeps running)",
-        run: () => this.finish(0),
-      },
-    ];
-
     // One global dispatcher, in priority order: palette, then app keys.
     this.renderer.keyHandler.on("keypress", (key) => {
       if (key.name === "p" && key.ctrl) {
         key.preventDefault();
         key.stopPropagation();
         this.openPalette();
+        return;
+      }
+      if (this.confirm && this.confirm.handleKey(key.name)) {
+        key.preventDefault();
+        key.stopPropagation();
         return;
       }
       if (this.palette && this.palette.handleKey(key.name)) {
@@ -298,24 +266,102 @@ export class TerminalApp {
   }
 
   private renderStats(add: (widget: Box) => void): void {
-    add(
-      new Text(this.renderer, {
-        content: "Account activity is read per provider — use the CLI for the full tables:\n  agentgauge stats --provider codex",
-        fg: tone("muted"),
-        wrapMode: "word",
-        flexGrow: 1,
-      }),
-    );
-    for (const tool of this.store.state.cliTools) {
+    const provider = this.store.statsProvider();
+    const usage = this.store.statsByProvider[provider];
+    if (!usage) {
       add(
         new Text(this.renderer, {
-          content: `${tool.displayName}: ${tool.installed ? `installed${tool.version ? ` ${tool.version}` : ""}` : "not installed"}`,
-          fg: tool.installed ? tone("ok") : tone("muted"),
+          content: `Reading ${providerLabel(String(provider))} account activity…`,
+          fg: tone("muted"),
+          flexGrow: 1,
+        }),
+      );
+      return;
+    }
+    const tokens = theme();
+    add(
+      new Text(this.renderer, {
+        content: `${providerLabel(String(provider))} account activity`,
+        fg: tokens.text,
+        height: 1,
+        flexShrink: 0,
+      }),
+    );
+    const summary = usage.summary;
+    const facts: [string, string][] = [
+      ["tokens", summary.totalTokens === null ? "unknown" : String(summary.totalTokens)],
+      ["requests", summary.totalRequests === null ? "unknown" : String(summary.totalRequests)],
+      [
+        "current streak",
+        summary.currentStreakDays === null ? "unknown" : `${summary.currentStreakDays} day(s)`,
+      ],
+      [
+        "longest streak",
+        summary.longestStreakDays === null ? "unknown" : `${summary.longestStreakDays} day(s)`,
+      ],
+    ];
+    for (const [name, value] of facts) {
+      add(
+        new Text(this.renderer, {
+          content: `  ${name.padEnd(15)} ${value}`,
+          fg: tone("muted"),
           height: 1,
           flexShrink: 0,
         }),
       );
     }
+    const days = usage.dailyUsageBuckets.slice(-14).filter((bucket) => bucket.tokens !== null);
+    if (days.length > 0) {
+      const peak = Math.max(...days.map((bucket) => bucket.tokens ?? 0), 1);
+      add(
+        new Text(this.renderer, {
+          content: "  recent daily tokens (last two weeks):",
+          fg: tokens.text,
+          height: 1,
+          flexShrink: 0,
+        }),
+      );
+      for (const bucket of days) {
+        const tokens_ = bucket.tokens ?? 0;
+        const filled = Math.max(tokens_ > 0 ? 1 : 0, Math.round((tokens_ / peak) * 30));
+        add(
+          new Text(this.renderer, {
+            content: `  ${bucket.startDate}  ${"▰".repeat(filled)}${"▱".repeat(Math.max(0, 30 - filled))} ${tokens_}`,
+            fg: tone("muted"),
+            height: 1,
+            flexShrink: 0,
+          }),
+        );
+      }
+    }
+    if (usage.models.length > 0) {
+      add(
+        new Text(this.renderer, {
+          content: "  models:",
+          fg: tokens.text,
+          height: 1,
+          flexShrink: 0,
+        }),
+      );
+      for (const model of usage.models.slice(0, 6)) {
+        add(
+          new Text(this.renderer, {
+            content: `    ${model.displayName.padEnd(24)} ${model.tokens} tokens`,
+            fg: tone("muted"),
+            height: 1,
+            flexShrink: 0,
+          }),
+        );
+      }
+    }
+    add(
+      new Text(this.renderer, {
+        content: "Full tables: agentgauge stats --provider " + String(provider),
+        fg: tone("muted"),
+        height: 1,
+        flexShrink: 0,
+      }),
+    );
   }
 
   private renderProcesses(add: (widget: Box) => void): void {
@@ -409,10 +455,10 @@ export class TerminalApp {
       }
       add(
         new Text(this.renderer, {
-          content: "Manage kickoffs from the desktop app's Automation screen; this terminal view is read-only.",
+          content: "Toggle monitors from the command palette (Ctrl+P, search \"monitor\") — each asks before persisting. Kickoff opt-ins stay on the desktop's Automation screen: a scheduled prompt spends quota, and this build keeps that decision behind the GUI's model and effort pickers.",
           fg: tone("muted"),
           wrapMode: "word",
-          height: 2,
+          height: 3,
           flexShrink: 0,
         }),
       );
@@ -449,6 +495,33 @@ export class TerminalApp {
         flexShrink: 0,
       }),
     );
+    const onboarding = this.store.state.onboarding;
+    if (onboarding) {
+      const position = `step ${onboarding.index + 1} of ${onboarding.total}`;
+      const state_ = onboarding.dismissed
+        ? "dismissed"
+        : !onboarding.visible
+          ? "completed"
+          : "in progress";
+      add(
+        new Text(this.renderer, {
+          content: `First-run flow: ${state_} (${position})`,
+          fg: onboarding.visible ? tone("warn") : tone("muted"),
+          height: 1,
+          flexShrink: 0,
+        }),
+      );
+      if (onboarding.visible) {
+        add(
+          new Text(this.renderer, {
+            content: "Finish it from the command palette (Ctrl+P, search \"onboarding\").",
+            fg: tone("muted"),
+            height: 1,
+            flexShrink: 0,
+          }),
+        );
+      }
+    }
   }
 
   private async selectRoute(route: Route): Promise<void> {
@@ -457,12 +530,143 @@ export class TerminalApp {
 
   private openPalette(): void {
     if (this.palette) return;
-    this.palette = CommandPalette.open(this.renderer, this.actions, () => {
+    this.palette = CommandPalette.open(this.renderer, this.paletteActions(), () => {
       this.palette = null;
       this.footer.content = BASE_HINTS;
       this.renderer.requestRender();
     });
     this.footer.content = "type to search · enter run · esc close";
+    this.renderer.requestRender();
+  }
+
+  /**
+   * The action registry, computed at open time so automation entries follow
+   * the live monitor state. Navigation and reads are safe; anything that
+   * persists a change goes through a confirmation overlay first.
+   */
+  private paletteActions(): readonly PaletteAction[] {
+    const navigationAndReads: PaletteAction[] = [
+      ...ROUTES.map((route) => ({
+        id: `go-${route}`,
+        label: `Go to ${ROUTE_LABELS[route]}`,
+        hint: `Switch to the ${ROUTE_LABELS[route]} screen`,
+        run: () => void this.selectRoute(route),
+      })),
+      {
+        id: "refresh",
+        label: "Refresh usage",
+        hint: "Re-read every provider now",
+        run: () => void this.store.refreshUsage(),
+      },
+      {
+        id: "refresh-processes",
+        label: "Refresh processes",
+        hint: "Re-read the process report",
+        run: () => void this.store.loadProcesses(),
+      },
+      {
+        id: "refresh-automation",
+        label: "Refresh automation",
+        hint: "Re-read monitors and kickoff state",
+        run: () => void this.store.loadAutomation(),
+      },
+      {
+        id: "theme",
+        label: "Toggle theme",
+        hint: "Switch between dark and light colours",
+        run: () => this.toggleTheme(),
+      },
+      {
+        id: "help",
+        label: "Help",
+        hint: "Show what every key does",
+        run: () => this.showHelp(),
+      },
+      {
+        id: "quit",
+        label: "Quit",
+        hint: "Leave the terminal app (the service keeps running)",
+        run: () => this.finish(0),
+      },
+    ];
+
+    const monitorActions: PaletteAction[] = this.store.state.automation.map(
+      (monitor): PaletteAction => ({
+        id: `monitor-${monitor.running ? "stop" : "start"}-${monitor.kind}`,
+        label: `${monitor.running ? "Stop" : "Start"} the ${providerLabel(monitor.kind)} rollover monitor`,
+        hint: monitor.running
+          ? "Stops watching that reset window (persists)"
+          : "Watches that reset window; sends nothing (persists)",
+        run: () =>
+          this.confirmThen(
+            monitor.running
+              ? `Stop the ${providerLabel(monitor.kind)} rollover monitor?`
+              : `Start the ${providerLabel(monitor.kind)} rollover monitor?`,
+            monitor.running
+              ? "The monitor stops watching this provider's reset windows. Nothing was ever sent by watching."
+              : "The monitor watches this provider's reset windows and persists the choice. It never sends a prompt.",
+            () => void this.store.setMonitor(monitor.kind, !monitor.running),
+          ),
+      }),
+    );
+
+    const onboarding = this.store.state.onboarding;
+    const onboardingActions: PaletteAction[] =
+      onboarding && onboarding.visible && !onboarding.dismissed
+        ? [
+            {
+              id: "onboarding-finish",
+              label: "Finish the first-run flow",
+              hint: "Marks onboarding complete; the desktop flow stays available",
+              run: () =>
+                this.confirmThen(
+                  "Finish the first-run flow?",
+                  "Marks the onboarding progress as done so the app stops showing it. You can still reach every screen from here.",
+                  () =>
+                    void this.store
+                      .setOnboarding("done", false)
+                      .then(() => this.store.loadOnboarding()),
+                ),
+            },
+            {
+              id: "onboarding-dismiss",
+              label: "Dismiss the first-run flow for now",
+              hint: "Hides the flow without marking it complete",
+              run: () =>
+                this.confirmThen(
+                  "Dismiss the first-run flow?",
+                  "Hides the flow for this session; it may reappear on the desktop until completed.",
+                  () =>
+                    void this.store
+                      .setOnboarding("done", true)
+                      .then(() => this.store.loadOnboarding()),
+                ),
+            },
+          ]
+        : [];
+
+    return [...navigationAndReads, ...monitorActions, ...onboardingActions];
+  }
+
+  /** Opens a confirmation overlay, then runs `action` only on yes. */
+  private confirmThen(title: string, detail: string, action: () => void): void {
+    if (this.confirm) return;
+    this.confirm = ConfirmOverlay.open(
+      this.renderer,
+      { title, detail },
+      (confirmed) => {
+        this.confirm = null;
+        this.footer.content = BASE_HINTS;
+        if (confirmed) action();
+        this.renderer.requestRender();
+      },
+      () => {
+        this.confirm = null;
+        this.footer.content = BASE_HINTS;
+        this.renderer.requestRender();
+      },
+    );
+    this.footer.content = "↑↓ choose · enter confirm · esc no";
     this.renderer.requestRender();
   }
 

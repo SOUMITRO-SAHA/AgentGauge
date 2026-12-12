@@ -170,10 +170,34 @@ export class AppStore {
       const response = await this.session.call<
         Ipc.AppResponse & { type: "accountUsage"; usage: Ipc.AccountUsage }
       >({ type: "readAccountUsage", provider });
+      this.statsByProvider[provider] = response.usage;
       return response.usage;
     } catch {
       return null;
     }
+  }
+
+  /** Account activity already read, for screens that must not re-fetch. */
+  statsByProvider: Partial<Record<Ipc.ProviderKind, Ipc.AccountUsage>> = {};
+
+  /** Loads onboarding progress for the Settings screen. */
+  async loadOnboarding(): Promise<void> {
+    try {
+      const response = await this.session.call<
+        Ipc.AppResponse & { type: "onboarding"; progress: Ipc.OnboardingProgress }
+      >({ type: "onboardingProgress" });
+      this.patch({ onboarding: response.progress });
+    } catch {
+      // The screen reports "unknown" rather than a guessed state.
+    }
+  }
+
+  /** Marks the first-run flow done (or dismissed) from the terminal. */
+  async setOnboarding(step: Ipc.OnboardingStep, dismissed: boolean): Promise<void> {
+    const response = await this.session.call<
+      Ipc.AppResponse & { type: "onboarding"; progress: Ipc.OnboardingProgress }
+    >({ type: "setOnboardingStep", step, dismissed });
+    this.patch({ onboarding: response.progress });
   }
 
   /** The Processes screen's read-only report. */
@@ -226,6 +250,26 @@ export class AppStore {
     if (route === "automation" && this.state.kickoff === null) {
       await this.loadAutomation();
     }
+    if (route === "stats" && this.statsByProviderReady() === false) {
+      await this.loadStats("codex");
+      this.patch({ route });
+    }
+    if (route === "settings" && this.state.onboarding === null) {
+      await this.loadOnboarding();
+    }
+  }
+
+  /** Whether at least one provider's account activity has been read. */
+  private statsByProviderReady(): boolean {
+    return Object.keys(this.statsByProvider).length > 0;
+  }
+
+  /** The provider whose stats the Stats screen shows, if any can be read. */
+  statsProvider(): Ipc.ProviderKind {
+    const withReader = this.state.usage.find(
+      (snapshot) => snapshot.freshness !== "unavailable",
+    );
+    return (withReader?.provider ?? "codex") as Ipc.ProviderKind;
   }
 
   /** The provider rows the Home screen renders. */

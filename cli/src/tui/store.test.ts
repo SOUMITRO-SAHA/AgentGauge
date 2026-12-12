@@ -50,7 +50,7 @@ const infoResponse = (): Ipc.AppResponse => ({
 
 /** A transport whose answers (or failures) the test pins. */
 function fakeTransport(
-  handlers: Record<string, () => Ipc.AppResponse | Promise<Ipc.AppResponse>>,
+  handlers: Record<string, (request: Ipc.AppRequest) => Ipc.AppResponse | Promise<Ipc.AppResponse>>,
   onCall?: (request: Ipc.AppRequest) => void,
 ) {
   return {
@@ -60,7 +60,7 @@ function fakeTransport(
       if (!handler) {
         throw new Error(`no fixture for ${request.type}`);
       }
-      return (await handler()) as T;
+      return (await handler(request)) as T;
     },
   };
 }
@@ -159,6 +159,66 @@ describe("AppStore", () => {
     await store.navigate("processes");
     expect(processCalls).toBe(1);
     expect(store.state.processes).toEqual({ fetchedAt: 1, groups: [] });
+    store.dispose();
+  });
+
+  it("onboarding loads on the settings route and persists an explicit finish", async () => {
+    const test = setup();
+    cleanup = test.cleanup;
+    let saved: Ipc.AppRequest | null = null;
+    const transport = fakeTransport({
+      readUsage: usageResponse,
+      appInfo: infoResponse,
+      cliDetection: () => ({ type: "cliDetections", tools: [] }),
+      openCodeSubscriptions: () => ({ type: "openCodeSubscriptions", subscriptions: [] }),
+      onboardingProgress: () => ({
+        type: "onboarding",
+        progress: { step: "welcome", dismissed: false, index: 0, total: 5, visible: true },
+      }),
+      setOnboardingStep: (request) => {
+        saved = request;
+        return {
+          type: "onboarding",
+          progress: { step: "done", dismissed: false, index: 4, total: 5, visible: false },
+        };
+      },
+    });
+    const store = new AppStore(transport, test.renderer);
+    await store.navigate("settings");
+    expect(store.state.onboarding?.visible).toBe(true);
+    await store.setOnboarding("done", false);
+    expect(saved).toEqual({ type: "setOnboardingStep", step: "done", dismissed: false });
+    expect(store.state.onboarding?.visible).toBe(false);
+    store.dispose();
+  });
+
+  it("stats reads are cached per provider, so revisits do not re-fetch", async () => {
+    const test = setup();
+    cleanup = test.cleanup;
+    let statsCalls = 0;
+    const transport = fakeTransport({
+      readAccountUsage: () => {
+        statsCalls += 1;
+        return {
+          type: "accountUsage",
+          usage: {
+            fetchedAt: 1,
+            summary: { totalTokens: 5, peakDailyTokens: null, longestRunningTurnSec: null, currentStreakDays: 1, longestStreakDays: 2, totalRequests: null },
+            dailyUsageBuckets: [],
+            models: [],
+            cacheStats: null,
+            local: null,
+            windowDays: null,
+          },
+        };
+      },
+    });
+    const store = new AppStore(transport, test.renderer);
+    const first = await store.loadStats("codex");
+    const second = await store.loadStats("codex");
+    expect(statsCalls).toBe(2);
+    expect(second).toEqual(first);
+    expect(store.statsByProvider.codex?.summary.totalTokens).toBe(5);
     store.dispose();
   });
 
