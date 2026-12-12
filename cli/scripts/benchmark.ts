@@ -21,18 +21,17 @@ import * as path from "node:path";
 const binary = path.resolve(
   import.meta.dir,
   "..",
-  "..",
   "target",
   process.platform === "win32" ? "agentgauge.exe" : "agentgauge",
 );
 
 if (!fs.existsSync(binary)) {
-  console.error(JSON.stringify({ error: `run cli:build first; missing ${binary}` }));
+  console.error(JSON.stringify({ error: `run \`bun run build\` first; missing ${binary}` }));
   process.exit(1);
 }
 
 /** Runs one argv list, resolving when the process exits, with its wall time. */
-function timed(args, env = {}) {
+function timed(args: readonly string[], env: NodeJS.ProcessEnv = {}): Promise<{ ms: number; code: number | null }> {
   return new Promise((resolve) => {
     const started = performance.now();
     const child = spawn(binary, args, { env: { ...process.env, ...env }, stdio: "ignore" });
@@ -42,7 +41,7 @@ function timed(args, env = {}) {
 }
 
 /** Samples the working set of every process whose image name matches. */
-function memoryByImageName(imageName) {
+function memoryByImageName(imageName: string): number[] {
   try {
     const raw = execSync(
       `tasklist /FI "IMAGENAME eq ${imageName}" /FO CSV /NH`,
@@ -62,7 +61,21 @@ function memoryByImageName(imageName) {
   }
 }
 
-const results = {};
+const results: {
+  startupVersionCold: { ms: number; code: number | null };
+  startupVersionWarm: { ms: number; code: number | null }[];
+  startupHelpWarm: { ms: number; code: number | null };
+  startupUsageError: { ms: number; code: number | null };
+  memory: { clientInstancesKib: number[] };
+  summary: Record<string, unknown>;
+} = {
+  startupVersionCold: { ms: 0, code: null },
+  startupVersionWarm: [],
+  startupHelpWarm: { ms: 0, code: null },
+  startupUsageError: { ms: 0, code: null },
+  memory: { clientInstancesKib: [] },
+  summary: {},
+};
 
 // Cold start: the first spawn of this run (OS caches may still help; the
 // number is labelled honestly as "cold within this run").
@@ -82,11 +95,13 @@ results.memory = {
   clientInstancesKib: memoryByImageName(clientImage),
 };
 
-const warm = results.startupVersionWarm;
+const warm = results.startupVersionWarm as { ms: number; code: number | null }[];
 results.summary = {
   binary: clientImage,
   versionColdMs: results.startupVersionCold.ms,
-  versionWarmMsMedian: warm.slice().sort((a, b) => a.ms - b.ms)[Math.floor(warm.length / 2)]?.ms,
+  versionWarmMsMedian: warm.slice().sort((a: { ms: number }, b: { ms: number }) => a.ms - b.ms)[
+    Math.floor(warm.length / 2)
+  ]?.ms,
   helpMs: results.startupHelpWarm.ms,
   usageErrorMs: results.startupUsageError.ms,
   note: "IPC round-trips are excluded by design: they depend on provider CLIs. Measure those against your own machine with `agentgauge doctor`.",

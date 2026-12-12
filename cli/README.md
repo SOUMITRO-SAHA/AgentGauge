@@ -62,14 +62,15 @@ terminal client (TypeScript, BetterTUI)      CLI (TypeScript)
 ## Installation
 
 Requirements: the AgentGauge desktop app (it provides the `agentgauge` backend
-binary), and either Bun or the compiled `agentgauge` terminal binary.
+binary), and either Bun or the compiled `agentgauge` terminal binary. The
+client lives at the repository root in `cli/`, independent of the app build.
 
 ```sh
 # From a repository checkout
-cd app
+cd cli
 bun install
-bun run cli:dev status          # runs the CLI straight from source
-bun run cli:build               # compiles a self-contained binary to app/target/agentgauge
+bun run dev status              # runs the CLI straight from source
+bun run build                   # compiles a self-contained binary to cli/target/agentgauge
 ```
 
 The compiled binary needs no Bun or Node on the machine. Put it on `PATH` and
@@ -170,12 +171,13 @@ documented above, and nothing in a read path spends quota.
 ## Development
 
 ```sh
-bun run cli:check      # typecheck (terminal + desktop together)
-bun run cli:test       # vitest: parsing, formatting, store, BetterTUI rendering
-bun run cli:test:e2e   # real-binary terminal E2E over a PTY (see below)
-bun run cli:test:all   # check + unit + PTY E2E
-bun run cli:build      # compile the self-contained binary
-bun run cli:benchmark  # startup and memory measurements
+cd cli
+bun run check       # typecheck (terminal client + the shared protocol it imports)
+bun run test        # vitest: parsing, formatting, store, BetterTUI rendering
+bun run test:e2e    # real-binary terminal E2E over a PTY (see below)
+bun run test:all    # check + unit + PTY E2E
+bun run build       # compile the self-contained binary
+bun run benchmark   # startup and memory measurements
 ```
 
 The PTY E2E suite lives in `app/src-tauri/tests/terminal_pty.rs`: it drives the
@@ -188,7 +190,7 @@ desktop e2e suite holds the GUI to.
 
 - `@bettertui/react` is not published (npm 404); the vanilla `@bettertui/core`
   API is the supported path, matching the framework's own components-overview
-  note. Verified gate results: `app/terminal/scripts/`.
+  note. Verified gate results: `cli/scripts/`.
 - Upstream findings are filed on `localfirstai/bettertui` (#23 `Box.add`
   argument dropping, #24 docs quick-start 404s, #25 Select's 40-column floor,
   #26 CJK width handling); workarounds live here until fixed upstream.

@@ -1,36 +1,36 @@
 {
   "startupVersionCold": {
-    "ms": 168,
+    "ms": 15256,
     "code": 0
   },
   "startupVersionWarm": [
     {
-      "ms": 143,
+      "ms": 459,
       "code": 0
     },
     {
-      "ms": 133,
+      "ms": 320,
       "code": 0
     },
     {
-      "ms": 126,
+      "ms": 428,
       "code": 0
     },
     {
-      "ms": 155,
+      "ms": 399,
       "code": 0
     },
     {
-      "ms": 127,
+      "ms": 445,
       "code": 0
     }
   ],
   "startupHelpWarm": {
-    "ms": 155,
+    "ms": 424,
     "code": 0
   },
   "startupUsageError": {
-    "ms": 122,
+    "ms": 593,
     "code": 2
   },
   "memory": {
@@ -39,28 +39,18 @@
       3068,
       16200,
       16652,
-      25104,
-      25136,
-      25120,
-      52448
-    ],
-    "hostInstancesKib": [
-      9904,
-      3068,
-      16200,
-      16652,
-      25104,
-      25136,
-      25120,
-      52448
+      25420,
+      25452,
+      25452,
+      52460
     ]
   },
   "summary": {
     "binary": "agentgauge.exe",
-    "versionColdMs": 168,
-    "versionWarmMsMedian": 133,
-    "helpMs": 155,
-    "usageErrorMs": 122,
+    "versionColdMs": 15256,
+    "versionWarmMsMedian": 428,
+    "helpMs": 424,
+    "usageErrorMs": 593,
     "note": "IPC round-trips are excluded by design: they depend on provider CLIs. Measure those against your own machine with `agentgauge doctor`."
   }
 }

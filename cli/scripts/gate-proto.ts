@@ -23,7 +23,9 @@ try {
       : "none";
 
   const root = new Box(renderer, { flexDirection: "column", width: 40, height: 12 });
-  root.add(text, select);
+  // Deliberate: this is the reproduction for bettertui#23 — add() accepts
+  // exactly one child, and the extra argument is dropped silently.
+  root.add(text, select as unknown as number);
   renderer.root.add(root);
   select.focus();
   renderer.start();

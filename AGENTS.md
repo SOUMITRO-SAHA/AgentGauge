@@ -156,14 +156,17 @@ widget schema never asks Swift to infer quota identity from a display label.
 
 ## Terminal client and CLI
 
-`agentgauge` has three first-class surfaces — the desktop app, the interactive
-terminal app (`app/terminal/src/tui/`, BetterTUI), and the non-interactive
-CLI (`app/terminal/src/cli.ts`) — all served by the same Rust core:
+The terminal client lives at the repository root in `cli/`, independent of
+the app build (like `website/`): `agentgauge` has three first-class surfaces
+— the desktop app, the interactive terminal app (`cli/src/tui/`, BetterTUI),
+and the non-interactive CLI (`cli/src/cli.ts`) — all served by the same Rust
+core:
 
 - **The protocol is shared, never ported.** The terminal imports the schema
-  and types from `app/src/lib/ipc.ts` exactly as the renderer does. Adding a
+  and types from `app/src/lib/ipc.ts` exactly as the renderer does (via the
+  `~` alias, which in `cli/tsconfig.json` points into `../app/src`). Adding a
   capability means: Rust enum variant → `ipc.ts` schema → both clients
-  inherit it. Never re-declare a wire type in `app/terminal/`.
+  inherit it. Never re-declare a wire type in `cli/`.
 - **The IPC endpoint is one contract, two sides.** `terminal/src/ipc/endpoint.ts`
   and `modules/ipc_host::Endpoint` must resolve identical paths and pipe
   names; a change on one side is a change on the other, and the tests on
@@ -179,13 +182,13 @@ CLI (`app/terminal/src/cli.ts`) — all served by the same Rust core:
   on its own; polling ownership follows the background-service claim, and
   the `sendPing` rule in this file applies unchanged.
 - **Terminal testing follows the same bar as the desktop:** a TUI change
-  ships with a rendering test (`bun run cli:test`) and, when the change is
-  user-visible end to end, a scenario in the PTY suite
-  (`bun run cli:test:e2e`, which builds the compiled binary and drives it
-  through a real terminal). CLI changes ship with unit tests for parsing and
-  output shaping, and the JSON contract (`--json`, exit codes, stderr
+  ships with a rendering test (`bun run test` in `cli/`) and, when the change
+  is user-visible end to end, a scenario in the PTY suite
+  (`bun run test:e2e` in `cli/`, which builds the compiled binary and drives
+  it through a real terminal). CLI changes ship with unit tests for parsing
+  and output shaping, and the JSON contract (`--json`, exit codes, stderr
   errors) is asserted in `app/src-tauri/tests/terminal_pty.rs`.
-- Full architecture, usage, and JSON shapes: [`app/terminal/README.md`](app/terminal/README.md).
+- Full architecture, usage, and JSON shapes: [`cli/README.md`](cli/README.md).
 
 ## Documentation and commits (strict)
 

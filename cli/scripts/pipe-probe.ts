@@ -13,7 +13,7 @@ try {
   });
   const listening = await new Promise((resolve) => {
     server.listen(pipeName, () => resolve(true));
-    server.on("error", (error) => resolve(false));
+    server.on("error", () => resolve(false));
   });
   results.serverListens = listening;
 

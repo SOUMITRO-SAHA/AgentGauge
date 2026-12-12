@@ -27,7 +27,7 @@ fn workspace_root() -> PathBuf {
     manifest.parent().unwrap().parent().unwrap().to_path_buf()
 }
 
-/// The compiled terminal binary (`bun run cli:build` produces it).
+/// The compiled terminal binary (`bun run build` in `cli/` produces it).
 fn terminal_binary() -> PathBuf {
     let override_path = std::env::var("AGENTGAUGE_TUI_BIN").ok();
     let candidate = override_path.unwrap_or_else(|| {
@@ -37,7 +37,7 @@ fn terminal_binary() -> PathBuf {
             "agentgauge"
         };
         workspace_root()
-            .join("app")
+            .join("cli")
             .join("target")
             .join(name)
             .to_string_lossy()
@@ -45,7 +45,7 @@ fn terminal_binary() -> PathBuf {
     });
     assert!(
         std::path::Path::new(&candidate).exists(),
-        "the terminal binary is missing at {candidate}; run `bun run cli:build` first"
+        "the terminal binary is missing at {candidate}; run `bun run build` in cli/ first"
     );
     PathBuf::from(candidate)
 }

@@ -19,9 +19,10 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 80));
   const out = stdout.getOutput();
   results.rawContainsCjk = out.includes("使用量");
-  results.plain = stripAnsiSequences(out);
-  results.plainContainsCjk = results.plain.includes("使用量");
-  results.plainContainsBars = results.plain.includes("▰▰▰▱");
+  const plain = stripAnsiSequences(out);
+  results.plain = plain;
+  results.plainContainsCjk = plain.includes("使用量");
+  results.plainContainsBars = plain.includes("▰▰▰▱");
   cleanup();
 } catch (error) {
   results.error = String(error);

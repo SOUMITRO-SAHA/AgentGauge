@@ -9,12 +9,15 @@ const run = async (label: string, listenArgs: unknown[]) => {
     });
     const timer = setTimeout(() => resolve(label + ":timeout"), 2500);
     server.on("error", (e) => { clearTimeout(timer); resolve(label + ":error " + String(e)); });
-    server.listen(...listenArgs, () => {
+    const [firstArg] = listenArgs as [Record<string, string> | string];
+    const listenCallback = () => {
       const client = net.connect({ path: pipeName });
       client.on("data", (d) => { clearTimeout(timer); server.close(); resolve(label + ":ok " + d.toString().trim()); });
       client.on("error", (e) => { clearTimeout(timer); resolve(label + ":client-error " + String(e)); });
       client.write("ping\n");
-    });
+    };
+    if (typeof firstArg === "string") server.listen(firstArg, listenCallback);
+    else server.listen(firstArg, listenCallback);
   });
 };
 results.objectForm = await run("objectForm", [{ path: pipeName }]);
