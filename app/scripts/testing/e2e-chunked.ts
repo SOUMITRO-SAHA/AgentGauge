@@ -99,7 +99,14 @@ function runFile(
 
     child.once("exit", (code) => {
       clearTimeout(timer);
-      const summary = [...output.matchAll(/Spec Files:\s*(\d+) passed,\s*(\d+) failed/g)][0];
+      const plain = output.replace(/\x1b\[[0-9;]*m/g, "");
+      const logsDir = path.join(repoRoot, ".temp", "testing", "e2e-files");
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(logsDir, `${path.basename(file, ".e2e.ts")}.log`),
+        plain,
+      );
+      const summary = [...plain.matchAll(/Spec Files:\s*(\d+) passed,\s*(\d+) failed/g)][0];
       if (summary) {
         resolve({
           passed: Number(summary[2]) === 0 && code === 0,
@@ -109,7 +116,7 @@ function runFile(
       } else {
         resolve({
           passed: false,
-          detail: `exit ${code}: ${output.slice(-300).replace(/\s+/g, " ")}`,
+          detail: `exit ${code}: ${plain.slice(-300).replace(/\s+/g, " ")}`,
           durationMs: Date.now() - startedAt,
         });
       }
