@@ -119,6 +119,10 @@ export const config: WebdriverIO.Config = {
         // Redirect the app's data directory into the sandbox. The service
         // merges these into the spawned process's environment.
         env: { AGENTGAUGE_DATA_DIR: E2E_DATA_DIR },
+        // Surface the app's own stdout/stderr through the runner: a dead
+        // webview or a Rust panic otherwise leaves only ECONNREFUSED behind,
+        // which names nothing.
+        captureBackendLogs: true,
       },
     ],
   ],
