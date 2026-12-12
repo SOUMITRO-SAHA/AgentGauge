@@ -138,10 +138,9 @@ impl Endpoint {
         #[cfg(windows)]
         {
             let bytes = raw.as_bytes();
-            let looks_like_fs_path = (bytes.len() >= 3
-                && bytes[1] == b':'
-                && (bytes[2] == b'\\' || bytes[2] == b'/'))
-                || raw.starts_with("\\\\?\\");
+            let looks_like_fs_path =
+                (bytes.len() >= 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/'))
+                    || raw.starts_with("\\\\?\\");
             if looks_like_fs_path {
                 Self::UnixSocket(std::path::PathBuf::from(raw))
             } else {
@@ -639,8 +638,11 @@ async fn handle_connection(
         match envelope {
             Envelope::Ping { id } => write_reply(&mut writer, &Reply::Pong { id }).await?,
             Envelope::Shutdown { id } => {
-                write_reply(&mut writer, &Reply::Shutdown { id }).await?;
+                // The latch trips before the reply: a client that closed
+                // already must still have stopped the host, and a failed
+                // reply write must never keep it running.
                 let _ = shutdown_tx.send(true);
+                let _ = write_reply(&mut writer, &Reply::Shutdown { id }).await;
                 return Ok(());
             }
             Envelope::Call { id, request } => {

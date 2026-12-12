@@ -179,18 +179,28 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
     let mut command = CommandBuilder::new(terminal_binary());
     command.arg("tui");
     common_env(&mut command, &sandbox_dir, &endpoint);
-    let mut child = pair.slave.spawn_command(command).expect("spawn the terminal binary");
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .expect("spawn the terminal binary");
     let mut reader = pair.master.try_clone_reader().expect("clone reader");
     let mut writer = pair.master.take_writer().expect("take writer");
 
     // The chrome appears as soon as the renderer starts, before any read.
-    let frame = wait_for_frame(&mut reader, &["AgentGauge", "Usage", "Stats"], Duration::from_secs(45));
+    let frame = wait_for_frame(
+        &mut reader,
+        &["AgentGauge", "Usage", "Stats"],
+        Duration::from_secs(45),
+    );
     assert!(
         frame.contains("AgentGauge"),
         "the app header is missing; got: {}",
         &frame[..frame.len().min(2000)]
     );
-    assert!(frame.contains("Usage") && frame.contains("Settings"), "the tab row is missing");
+    assert!(
+        frame.contains("Usage") && frame.contains("Settings"),
+        "the tab row is missing"
+    );
 
     // The footer's key hints render.
     let hints = wait_for_frame(&mut reader, &["Ctrl+P", "refresh"], Duration::from_secs(10));
@@ -198,7 +208,11 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
 
     // Route switching by number: press 4 (Automation), then 5 (Settings).
     let _ = writer.write_all(b"4");
-    let automation = wait_for_frame(&mut reader, &["Automation", "rollover"], Duration::from_secs(30));
+    let automation = wait_for_frame(
+        &mut reader,
+        &["Automation", "rollover"],
+        Duration::from_secs(30),
+    );
     assert!(
         automation.to_lowercase().contains("rollover monitor"),
         "the automation screen did not render: {}",
@@ -206,7 +220,10 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
     );
     let _ = writer.write_all(b"5");
     let settings = wait_for_frame(&mut reader, &["AgentGauge 0."], Duration::from_secs(15));
-    assert!(settings.contains("AgentGauge 0."), "the settings screen did not render");
+    assert!(
+        settings.contains("AgentGauge 0."),
+        "the settings screen did not render"
+    );
 
     // Resize mid-run; the next frame must repaint at the new width.
     pair.master
@@ -284,7 +301,10 @@ fn the_cli_answers_offline_questions_without_a_host() {
 
     let (version_code, version_out, _) = run(&["--version"]);
     assert_eq!(version_code, 0);
-    assert!(version_out.matches('.').count() >= 2, "not a version: {version_out}");
+    assert!(
+        version_out.matches('.').count() >= 2,
+        "not a version: {version_out}"
+    );
 
     let (bad_code, _, _) = run(&["deploy"]);
     assert_eq!(bad_code, 2, "an unknown command must be a usage error");
@@ -329,7 +349,10 @@ fn the_cli_answers_json_against_a_live_host() {
     assert_eq!(service_code, 0, "service status failed: {service_err}");
     let parsed: serde_json::Value =
         serde_json::from_str(&service_out).expect("service status is valid JSON");
-    assert_eq!(parsed["connected"], true, "the service did not connect: {parsed}");
+    assert_eq!(
+        parsed["connected"], true,
+        "the service did not connect: {parsed}"
+    );
 
     let (providers_code, providers_out, providers_err) =
         run_cli(&["providers", "list", "--json"], &sandbox_dir, &endpoint);
@@ -340,7 +363,10 @@ fn the_cli_answers_json_against_a_live_host() {
     );
     let parsed: serde_json::Value =
         serde_json::from_str(&providers_out).expect("providers list is valid JSON");
-    assert!(parsed["providers"].is_array(), "providers missing: {parsed}");
+    assert!(
+        parsed["providers"].is_array(),
+        "providers missing: {parsed}"
+    );
 
     shutdown_host(&endpoint);
     let _ = host_child.wait();
@@ -368,7 +394,10 @@ fn two_clients_can_work_at_once_against_one_host() {
     second.args(["providers", "list", "--json"]);
     common_env_std(&mut second, &sandbox_dir, &endpoint);
 
-    let (a, b) = (first.spawn().expect("client a"), second.spawn().expect("client b"));
+    let (a, b) = (
+        first.spawn().expect("client a"),
+        second.spawn().expect("client b"),
+    );
     let a_out = a.wait_with_output().expect("client a output");
     let b_out = b.wait_with_output().expect("client b output");
     assert!(a_out.status.success(), "client a failed");
@@ -377,7 +406,10 @@ fn two_clients_can_work_at_once_against_one_host() {
         serde_json::from_str(&String::from_utf8_lossy(&a_out.stdout)).expect("client a JSON");
     let b_json: serde_json::Value =
         serde_json::from_str(&String::from_utf8_lossy(&b_out.stdout)).expect("client b JSON");
-    assert_eq!(a_json["providers"], b_json["providers"], "two clients must see one truth");
+    assert_eq!(
+        a_json["providers"], b_json["providers"],
+        "two clients must see one truth"
+    );
 
     shutdown_host(&endpoint);
     let _ = host_child.wait();
