@@ -551,8 +551,12 @@ impl StatsStore {
     ///
     /// A chunk that reported no days leaves no rows for `record` to re-derive
     /// the cursor from, so the walk advances explicitly instead of re-asking
-    /// for the same empty span on every tick. Every other coverage field is
-    /// left exactly as the last real reading recorded it.
+    /// for the same empty span on every tick. `None` marks the walk complete
+    /// (stored as the done sentinel, which later records preserve — a `None`
+    /// column would be re-derived from the oldest day and resurrect the
+    /// walk). The move is monotonic: concurrent writers and later advances
+    /// can only push the cursor further back, never forward. Every other
+    /// coverage field is left exactly as the last real reading recorded it.
     pub fn advance_backfill_cursor(
         &self,
         provider: ProviderKind,
@@ -561,16 +565,61 @@ impl StatsStore {
         fetched_at: i64,
     ) -> Result<Coverage, Error> {
         let conn = self.database.lock();
+        let floor = retention_floor(fetched_at);
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT backfill_cursor FROM stats_coverage WHERE provider = ?1 AND source = ?2",
+                rusqlite::params![provider.as_str(), source.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error("Could not move the stats backfill cursor", err))?
+            .flatten();
+        let candidate = match cursor {
+            Some(day) => day.max(floor.clone()),
+            None => String::new(),
+        };
+        let merged = merge_cursor(existing, Some(candidate), &floor, true);
         conn.execute(
             "INSERT INTO stats_coverage (provider, source, last_fetched_at, backfill_cursor)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(provider, source) DO UPDATE SET
                  backfill_cursor = excluded.backfill_cursor,
                  last_fetched_at = excluded.last_fetched_at",
-            rusqlite::params![provider.as_str(), source.as_str(), fetched_at, cursor,],
+            rusqlite::params![provider.as_str(), source.as_str(), fetched_at, merged,],
         )
         .map_err(|err| storage_error("Could not move the stats backfill cursor", err))?;
         read_coverage(&conn, provider, source)
+    }
+}
+
+/// How two cursor claims combine: the walk only ever moves backwards.
+///
+/// The empty string is the done sentinel — a completed walk stays completed
+/// across fresh records, where a plain `None` would be re-derived from the
+/// oldest stored day and resurrect it. A real cursor that time has left
+/// below the retention floor clamps up to the floor instead of stranding
+/// the walk on days a prune has already deleted.
+fn merge_cursor(
+    existing: Option<String>,
+    derived: Option<String>,
+    floor: &str,
+    has_days: bool,
+) -> Option<String> {
+    if existing.as_deref() == Some("") {
+        return Some(String::new());
+    }
+    let existing = existing.map(|day| day.max(floor.to_string()));
+    match (existing, derived) {
+        (Some(existing), Some(derived)) => Some(existing.min(derived)),
+        (Some(existing), None) => {
+            if has_days {
+                None
+            } else {
+                Some(existing)
+            }
+        }
+        (None, derived) => derived,
     }
 }
 
@@ -778,11 +827,8 @@ fn record_coverage(txn: &Connection, input: &ReadingInput) -> Result<Coverage, E
         .optional()
         .map_err(|err| storage_error("Could not store usage stats", err))?
         .flatten();
-    let backfill_cursor = match (existing_cursor, derived_cursor) {
-        (Some(existing), Some(derived)) => Some(existing.min(derived)),
-        (Some(existing), None) if first_day.is_none() => Some(existing),
-        (_, derived) => derived,
-    };
+    let backfill_cursor =
+        merge_cursor(existing_cursor, derived_cursor, &floor, first_day.is_some());
 
     txn.execute(
         "INSERT INTO stats_coverage
@@ -1780,8 +1826,82 @@ mod tests {
 
         let cleared = store
             .advance_backfill_cursor(ProviderKind::Zai, StatsSource::Account, None, NOW)
-            .expect("clears");
-        assert_eq!(cleared.backfill_cursor, None);
+            .expect("completes");
+        assert_eq!(
+            cleared.backfill_cursor.as_deref(),
+            Some(""),
+            "completion is a sentinel a later record cannot resurrect from"
+        );
+    }
+
+    #[test]
+    fn a_completed_walk_stays_completed_across_fresh_records() {
+        let store = store();
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 100)]))
+            .expect("stores");
+        store
+            .advance_backfill_cursor(ProviderKind::Zai, StatsSource::Account, None, NOW)
+            .expect("completes the walk");
+
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-13", 120)]))
+            .expect("fresh record stores");
+
+        let coverage = store
+            .coverage(ProviderKind::Zai, StatsSource::Account)
+            .expect("reads coverage");
+        assert_eq!(
+            coverage.backfill_cursor.as_deref(),
+            Some(""),
+            "a completed walk must not resurrect on the next fresh record"
+        );
+    }
+
+    #[test]
+    fn a_cursor_below_the_floor_clamps_up_instead_of_stranding_the_walk() {
+        let store = store();
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 100)]))
+            .expect("stores");
+        let advanced = store
+            .advance_backfill_cursor(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                Some("2020-01-01".into()),
+                NOW,
+            )
+            .expect("advances");
+        assert_eq!(
+            advanced.backfill_cursor.as_deref(),
+            Some(clock::utc_day_offset(NOW, RETENTION_DAYS).as_str()),
+            "below the retention floor the cursor resumes at the floor"
+        );
+    }
+
+    #[test]
+    fn advancing_the_cursor_never_moves_it_backwards() {
+        let store = store();
+        store
+            .record(reading(ProviderKind::Zai, &[("2026-10-12", 100)]))
+            .expect("stores");
+        store
+            .advance_backfill_cursor(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                Some("2026-09-01".into()),
+                NOW,
+            )
+            .expect("advances");
+        let again = store
+            .advance_backfill_cursor(
+                ProviderKind::Zai,
+                StatsSource::Account,
+                Some("2026-10-01".into()),
+                NOW,
+            )
+            .expect("advances again");
+        assert_eq!(again.backfill_cursor.as_deref(), Some("2026-09-01"));
     }
 
     #[test]

@@ -147,7 +147,7 @@ where
         let Some(cursor) = coverage.backfill_cursor else {
             return;
         };
-        if cursor < floor {
+        if cursor.is_empty() || cursor < floor {
             return;
         }
         let Some(end_start) = clock::day_start_ms(&cursor) else {
@@ -461,7 +461,11 @@ mod tests {
         let coverage = stats
             .coverage(ProviderKind::Zai, StatsSource::Account)
             .expect("reads coverage");
-        assert_eq!(coverage.backfill_cursor, None, "the walk is done");
+        assert!(
+            matches!(coverage.backfill_cursor.as_deref(), None | Some("")),
+            "the walk is done (data reached the floor, or the sentinel marks it): {:?}",
+            coverage.backfill_cursor
+        );
         let first = coverage.first_day.expect("frontier stored");
         assert!(first.as_str() >= floor.as_str(), "nothing older is kept");
         assert!(
@@ -553,6 +557,70 @@ mod tests {
             coverage.backfill_cursor.as_deref(),
             Some(expected_cursor.as_str()),
             "each chunk advanced a full span despite moving the frontier a day"
+        );
+    }
+
+    #[test]
+    fn a_completed_walk_is_not_rewalked_on_later_ticks() {
+        let stats = store();
+        seed_backfill_frontier(&stats);
+        let calls: Arc<Mutex<Vec<(i64, i64)>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let mut completed = false;
+        for _ in 0..20 {
+            let before = calls.lock().expect("lock").len();
+            let ranged_calls = Arc::clone(&calls);
+            tick(
+                &stats,
+                &[ProviderKind::Zai],
+                NOW,
+                |_| {
+                    let mut usage = account_usage(&[]);
+                    usage.daily_usage_buckets.push(DailyUsageBucket {
+                        start_date: clock::utc_day(NOW - DAY_MS),
+                        tokens: Some(9),
+                    });
+                    Ok(usage)
+                },
+                move |_, from_ms, to_ms| {
+                    ranged_calls.lock().expect("lock").push((from_ms, to_ms));
+                    Ok(account_usage(&[]))
+                },
+                |_| None,
+            );
+            if calls.lock().expect("lock").len() == before {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "the walk must reach the floor and stop asking");
+
+        let settled = calls.lock().expect("lock").len();
+        for _ in 0..3 {
+            let ranged_calls = Arc::clone(&calls);
+            tick(
+                &stats,
+                &[ProviderKind::Zai],
+                NOW,
+                |_| {
+                    let mut usage = account_usage(&[]);
+                    usage.daily_usage_buckets.push(DailyUsageBucket {
+                        start_date: clock::utc_day(NOW - DAY_MS),
+                        tokens: Some(9),
+                    });
+                    Ok(usage)
+                },
+                move |_, from_ms, to_ms| {
+                    ranged_calls.lock().expect("lock").push((from_ms, to_ms));
+                    Ok(account_usage(&[]))
+                },
+                |_| None,
+            );
+        }
+        assert_eq!(
+            calls.lock().expect("lock").len(),
+            settled,
+            "later ticks must not re-walk a completed backfill"
         );
     }
 
