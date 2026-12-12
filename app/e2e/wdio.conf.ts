@@ -10,7 +10,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // so the binary embeds frontendDist and does not need a running Vite dev server.
 const appBinaryPath = process.env.AGENTGAUGE_E2E_BINARY
   ? path.resolve(process.env.AGENTGAUGE_E2E_BINARY)
-  : path.resolve(here, "..", "src-tauri/target/debug/agentgauge");
+  : path.resolve(
+      here,
+      "..",
+      "src-tauri/target/debug",
+      process.platform === "win32" ? "agentgauge.exe" : "agentgauge",
+    );
 
 export const config: WebdriverIO.Config = {
   runner: "local",
@@ -61,6 +66,7 @@ export const config: WebdriverIO.Config = {
       path.join(here, "specs", "features", "navigation.e2e.ts"),
       path.join(here, "specs", "features", "sidebar-collapse.e2e.ts"),
       path.join(here, "specs", "features", "dev-test-screen.e2e.ts"),
+      path.join(here, "specs", "features", "windows-platform.e2e.ts"),
       path.join(here, "specs", "onboarding-visual.e2e.ts"),
     ],
   ],

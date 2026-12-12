@@ -17,5 +17,10 @@ export default defineConfig({
     globals: true,
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     setupFiles: ["./src/test/setup.ts"],
+    // Component renders on slower machines (notably Windows under load)
+    // regularly exceed vitest's 5s defaults; 30s absorbs that without
+    // letting a genuinely hung test burn minutes before failing.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

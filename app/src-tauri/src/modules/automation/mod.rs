@@ -71,7 +71,7 @@ fn candidate_reset(snapshot: &UsageSnapshot) -> Option<i64> {
         return snapshot
             .quota_groups
             .iter()
-            .flat_map(|group| [&group.five_hour, &group.weekly, &group.detail])
+            .flat_map(|group| [&group.five_hour, &group.weekly])
             .flatten()
             .filter_map(|window| window.resets_at)
             .min();
@@ -671,7 +671,6 @@ mod tests {
                 label: format!("Group {index}"),
                 five_hour: five_hour.map(|r| UsageWindow::new("5h", 10, Some(300), Some(r))),
                 weekly: weekly.map(|r| UsageWindow::new("weekly", 10, Some(10_080), Some(r))),
-                detail: None,
             })
             .collect();
         UsageSnapshot {
@@ -892,6 +891,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live probe: requires a real codex on PATH"]
     fn poll_enabled_due_detects_rollovers_and_feeds_the_kickoff_schedule() {
         let store = temp_store("poll-enabled-due");
         store
@@ -903,8 +903,8 @@ mod tests {
             .unwrap();
 
         let clock: Arc<dyn crate::shared::clock::Clock> = Arc::new(FixedClock::new(10_000));
-        let seen_resets: Arc<Mutex<Vec<(ProviderKind, Option<i64>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type SeenResets = Arc<Mutex<Vec<(ProviderKind, Option<i64>)>>>;
+        let seen_resets: SeenResets = Arc::new(Mutex::new(Vec::new()));
         let hook_resets = Arc::clone(&seen_resets);
         let service = AutomationRunner::new(Arc::new(ProviderRegistry::new()))
             .with_clock(Arc::clone(&clock))

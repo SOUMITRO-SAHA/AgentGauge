@@ -11,6 +11,14 @@ pub struct ResolvedExecutable {
     search_path: OsString,
 }
 
+#[cfg(windows)]
+fn hide_console_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 impl ResolvedExecutable {
     pub fn path(&self) -> &Path {
         &self.path
@@ -18,22 +26,46 @@ impl ResolvedExecutable {
 
     pub fn command(&self) -> Command {
         #[cfg(windows)]
+        if self
+            .path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1"))
+        {
+            let mut command = Command::new("powershell.exe");
+            command
+                .arg("-NoProfile")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(&self.path)
+                .env("PATH", &self.search_path);
+            hide_console_window(&mut command);
+            return command;
+        }
+        #[cfg(windows)]
         if self.path.extension().is_some_and(|extension| {
             extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
         }) {
             let command_processor =
                 env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"));
             let mut command = Command::new(command_processor);
+            // The path goes unquoted on purpose: Rust quotes the argument
+            // itself, and cmd strips that quoting. Embedding quotes in the
+            // argument value instead makes Rust escape them to `\"`, which
+            // cmd then treats as literal characters and cannot find the shim.
             command
                 .arg("/D")
                 .arg("/C")
-                .arg(format!("\"{}\"", self.path.display()))
+                .arg(&self.path)
                 .env("PATH", &self.search_path);
+            hide_console_window(&mut command);
             return command;
         }
 
         let mut command = Command::new(&self.path);
         command.env("PATH", &self.search_path);
+        #[cfg(windows)]
+        hide_console_window(&mut command);
         command
     }
 }
@@ -63,6 +95,193 @@ pub fn resolve(executable: &str, override_variable: &str) -> Option<ResolvedExec
     candidates(executable, override_variable).into_iter().next()
 }
 
+/// Resolves among candidates, preferring one whose `--version` reports a
+/// major version of at least `minimum_major`.
+///
+/// Two OpenCode lines install under the same `opencode` name (v2 and v1)
+/// and may coexist in different PATH locations, so search order alone
+/// does not guarantee the current major wins. Probing only happens when
+/// more than one candidate file exists; with zero or one the answer is
+/// the same as [`resolve`] without spawning anything. The probed choice
+/// is cached against the exact candidate fingerprints (path, length,
+/// modification time), so a binary installed or upgraded in place while
+/// the app runs re-probes instead of serving the stale choice, while
+/// unchanged candidates never re-spawn `--version`.
+pub fn resolve_preferring_major(
+    executable: &str,
+    override_variable: &str,
+    minimum_major: u32,
+) -> Option<ResolvedExecutable> {
+    let candidates = candidates(executable, override_variable);
+    if candidates.len() <= 1 {
+        return candidates.into_iter().next();
+    }
+    let fingerprints = candidate_fingerprints(&candidates);
+    {
+        let cache = MAJOR_RESOLUTION_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = cached_major_index(
+            cache.as_ref(),
+            executable,
+            override_variable,
+            minimum_major,
+            &fingerprints,
+        ) {
+            return candidates.into_iter().nth(index);
+        }
+    }
+    let majors: Vec<Option<u32>> = candidates.iter().map(probe_version_major).collect();
+    let index = preferred_index(&majors, minimum_major);
+    {
+        let mut cache = MAJOR_RESOLUTION_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some(MajorResolutionCacheEntry {
+            executable: executable.to_string(),
+            override_variable: override_variable.to_string(),
+            minimum_major,
+            candidates: fingerprints,
+            index,
+        });
+    }
+    candidates.into_iter().nth(index)
+}
+
+/// Identity of one candidate file for cache purposes: its path plus the
+/// metadata an in-place upgrade changes. A binary replaced at the same
+/// path (the usual install-in-place upgrade) therefore misses the cache
+/// and re-probes instead of serving the stale major choice.
+#[derive(PartialEq, Eq)]
+struct CandidateFingerprint {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn candidate_fingerprints(candidates: &[ResolvedExecutable]) -> Vec<CandidateFingerprint> {
+    candidates
+        .iter()
+        .map(|candidate| {
+            let metadata = std::fs::metadata(candidate.path()).ok();
+            CandidateFingerprint {
+                path: candidate.path().to_path_buf(),
+                len: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+                modified: metadata.and_then(|meta| meta.modified().ok()),
+            }
+        })
+        .collect()
+}
+
+struct MajorResolutionCacheEntry {
+    executable: String,
+    override_variable: String,
+    minimum_major: u32,
+    candidates: Vec<CandidateFingerprint>,
+    index: usize,
+}
+
+static MAJOR_RESOLUTION_CACHE: std::sync::Mutex<Option<MajorResolutionCacheEntry>> =
+    std::sync::Mutex::new(None);
+
+fn cached_major_index(
+    entry: Option<&MajorResolutionCacheEntry>,
+    executable: &str,
+    override_variable: &str,
+    minimum_major: u32,
+    candidates: &[CandidateFingerprint],
+) -> Option<usize> {
+    let entry = entry?;
+    (entry.executable == executable
+        && entry.override_variable == override_variable
+        && entry.minimum_major == minimum_major
+        && entry.candidates == candidates)
+        .then_some(entry.index)
+}
+
+fn probe_version_major(candidate: &ResolvedExecutable) -> Option<u32> {
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let mut child = candidate
+        .command()
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Drain to EOF so the child never blocks on a full pipe, but
+        // retain only a bounded prefix: a `--version` banner is one
+        // line, and a candidate spewing endlessly must not grow memory
+        // without limit during the probe window.
+        const MAX_RETAINED_BYTES: usize = 64 * 1024;
+        let mut text = String::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if text.len() < MAX_RETAINED_BYTES {
+                        let keep = (MAX_RETAINED_BYTES - text.len()).min(n);
+                        text.push_str(&String::from_utf8_lossy(&chunk[..keep]));
+                    }
+                }
+            }
+        }
+        let _ = sender.send(text);
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    if !status.success() {
+        return None;
+    }
+    // Bounded: a descendant still holding the pipe open after our child
+    // exits must not hang the probe; the reader thread is detached.
+    let text = receiver.recv_timeout(Duration::from_millis(500)).ok()?;
+    major_of_version_output(&text)
+}
+
+/// The first index reporting at least `minimum_major`, else the first
+/// candidate — preserving plain resolution order when nothing qualifies.
+pub(crate) fn preferred_index(majors: &[Option<u32>], minimum_major: u32) -> usize {
+    majors
+        .iter()
+        .position(|major| major.is_some_and(|major| major >= minimum_major))
+        .unwrap_or(0)
+}
+
+/// The major component of a `--version` banner, whatever prefix it
+/// carries: `1.19.5`, `v2.4.6`, and `opencode v2.4.6` all parse.
+pub(crate) fn major_of_version_output(text: &str) -> Option<u32> {
+    for token in text.split_whitespace() {
+        let token = token.trim_start_matches('v');
+        if let Some((major, _rest)) = token.split_once('.') {
+            if !major.is_empty() && major.chars().all(|ch| ch.is_ascii_digit()) {
+                return major.parse().ok();
+            }
+        }
+    }
+    None
+}
+
 pub fn not_found_reason(override_variable: &str) -> String {
     format!(
         "Executable was not found in the app PATH or common install locations. Set {override_variable} to its absolute path."
@@ -87,10 +306,7 @@ fn current_search_directories() -> Vec<PathBuf> {
 }
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
+    crate::shared::app_support::home_directory()
 }
 
 fn append_path_value(value: Option<OsString>, directories: &mut Vec<PathBuf>) {
@@ -501,16 +717,29 @@ fn executable_names(directory: &Path, executable: &str) -> Vec<PathBuf> {
     let path = Path::new(executable);
     #[cfg(windows)]
     {
-        let mut candidates = vec![directory.join(path)];
+        // A bare extensionless name is never a candidate: package managers
+        // drop a shell-script shim next to the `.cmd`/`.ps1` shims (npm
+        // writes all three), and CreateProcess refuses the script outright.
+        // Only PATHEXT extensions — plus `.ps1`, which PATHEXT omits — can
+        // run, so only they are proposed. An explicit override path keeps
+        // its exact name through `candidate_paths` instead.
+        let mut candidates = Vec::new();
         if path.extension().is_none() {
             let extensions =
                 env::var_os("PATHEXT").unwrap_or_else(|| OsString::from(".COM;.EXE;.BAT;.CMD"));
+            let raw = extensions.to_string_lossy();
             candidates.extend(
-                extensions
-                    .to_string_lossy()
-                    .split(';')
+                raw.split(';')
                     .map(|extension| directory.join(format!("{executable}{extension}"))),
             );
+            if !raw
+                .split(';')
+                .any(|extension| extension.eq_ignore_ascii_case(".PS1"))
+            {
+                candidates.push(directory.join(format!("{executable}.ps1")));
+            }
+        } else {
+            candidates.push(directory.join(path));
         }
         candidates
     }
@@ -635,6 +864,104 @@ mod tests {
             .permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).expect("make fixture executable");
+    }
+
+    #[test]
+    fn a_banner_larger_than_the_pipe_buffer_still_parses_its_major() {
+        let fixture = Fixture::new("probe-large-banner");
+        let path = fixture.home().join("opencode");
+        executable_with_contents(
+            &path,
+            "#!/bin/sh\necho 'opencode 2.4.6'; head -c 16000000 /dev/zero\n",
+        );
+        let candidate = ResolvedExecutable {
+            path,
+            search_path: std::env::var_os("PATH").unwrap_or_default(),
+        };
+
+        assert_eq!(super::probe_version_major(&candidate), Some(2));
+    }
+
+    #[test]
+    fn a_cached_major_resolution_only_applies_to_the_same_candidate_set() {
+        fn fingerprint(path: &str, len: u64) -> super::CandidateFingerprint {
+            super::CandidateFingerprint {
+                path: PathBuf::from(path),
+                len,
+                modified: None,
+            }
+        }
+
+        let entry = super::MajorResolutionCacheEntry {
+            executable: "opencode".to_string(),
+            override_variable: "AGENTGAUGE_OPENCODE_PATH".to_string(),
+            minimum_major: 2,
+            candidates: vec![
+                fingerprint("/a/opencode", 10),
+                fingerprint("/b/opencode", 20),
+            ],
+            index: 1,
+        };
+        let same = vec![
+            fingerprint("/a/opencode", 10),
+            fingerprint("/b/opencode", 20),
+        ];
+
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                2,
+                &same
+            ),
+            Some(1)
+        );
+
+        let with_a_new_candidate = vec![
+            fingerprint("/a/opencode", 10),
+            fingerprint("/b/opencode", 20),
+            fingerprint("/c/opencode", 30),
+        ];
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                2,
+                &with_a_new_candidate
+            ),
+            None
+        );
+
+        let upgraded_in_place = vec![
+            fingerprint("/a/opencode", 10),
+            fingerprint("/b/opencode", 21),
+        ];
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                2,
+                &upgraded_in_place
+            ),
+            None
+        );
+        assert_eq!(
+            super::cached_major_index(
+                Some(&entry),
+                "opencode",
+                "AGENTGAUGE_OPENCODE_PATH",
+                3,
+                &same
+            ),
+            None
+        );
+        assert_eq!(
+            super::cached_major_index(None, "opencode", "AGENTGAUGE_OPENCODE_PATH", 2, &same),
+            None
+        );
     }
 
     #[test]
@@ -795,6 +1122,138 @@ mod tests {
             .expect("run the absolute CLI shim");
 
         assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "node-runtime-found"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{resolve_in_paths, ResolvedExecutable};
+
+    fn fixture_dir(name: &str) -> PathBuf {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.temp/cli-path-tests")
+            .join(format!("win-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create windows fixture directory");
+        root
+    }
+
+    fn write(path: &Path, contents: &str) {
+        fs::create_dir_all(path.parent().expect("fixture parent"))
+            .expect("create fixture directory");
+        fs::write(path, contents).expect("write fixture");
+    }
+
+    #[test]
+    fn version_majors_parse_from_every_banner_shape() {
+        use super::{major_of_version_output, preferred_index};
+
+        assert_eq!(major_of_version_output("1.19.5"), Some(1));
+        assert_eq!(major_of_version_output("v2.4.6"), Some(2));
+        assert_eq!(major_of_version_output("opencode v2.4.6"), Some(2));
+        assert_eq!(major_of_version_output("no version here"), None);
+        assert_eq!(preferred_index(&[Some(1), Some(2)], 2), 1);
+        assert_eq!(preferred_index(&[Some(2), Some(1)], 2), 0);
+        assert_eq!(preferred_index(&[Some(1), Some(1)], 2), 0);
+        assert_eq!(preferred_index(&[None, None], 2), 0);
+        assert_eq!(preferred_index(&[None, Some(2)], 2), 1);
+    }
+
+    #[test]
+    fn finds_a_cmd_shim_by_extension_when_the_gui_path_is_sparse() {
+        let root = fixture_dir("cmd-shim");
+        let path = root.join("npm/codex.cmd");
+        write(&path, "@echo off\r\ncodex %*\r\n");
+        let directories = vec![root.join("npm")];
+
+        let resolved = resolve_in_paths("codex", None, &directories);
+
+        let resolved = resolved.expect("the cmd shim resolves");
+        assert_eq!(
+            resolved
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .to_lowercase(),
+            "codex.cmd"
+        );
+        assert_eq!(
+            resolved.parent().expect("parent"),
+            root.join("npm").as_path()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignores_an_extensionless_shim_beside_the_cmd_shim() {
+        let root = fixture_dir("bare-shim");
+        let dir = root.join("npm");
+        write(&dir.join("codex"), "#!/bin/sh\n");
+        let path = dir.join("codex.cmd");
+        write(&path, "@echo off\r\n");
+        let directories = vec![dir];
+
+        let resolved = resolve_in_paths("codex", None, &directories);
+
+        let resolved = resolved.expect("the cmd shim resolves");
+        assert_eq!(
+            resolved
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .to_lowercase(),
+            "codex.cmd"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_a_powershell_shim_when_no_cmd_shim_exists() {
+        let root = fixture_dir("ps1-shim");
+        let path = root.join("npm/agy.ps1");
+        write(&path, "# fixture\n");
+        let directories = vec![root.join("npm")];
+
+        let resolved = resolve_in_paths("agy", None, &directories);
+
+        assert_eq!(resolved.as_deref(), Some(path.as_path()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn executes_a_cmd_shim_with_spaces_in_its_path() {
+        let root = fixture_dir("cmd-spaces");
+        let bin = root.join("custom tools (x86)/bin");
+        let path = bin.join("codex.cmd");
+        write(&path, "@echo off\r\nnode \"%~dp0node\" --version\r\n");
+        let node = bin.join("node.cmd");
+        write(&node, "@echo off\r\necho node-runtime-found\r\n");
+        let resolved = ResolvedExecutable {
+            path,
+            search_path: bin.into_os_string(),
+        };
+
+        let output = resolved
+            .command()
+            .arg("--version")
+            .output()
+            .expect("run the cmd shim");
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(
+            output.status.success(),
+            "cmd shim failed: status={} stdout={:?} stderr={:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
             "node-runtime-found"

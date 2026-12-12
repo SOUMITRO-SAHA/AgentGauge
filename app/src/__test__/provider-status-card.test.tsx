@@ -55,7 +55,7 @@ it("shapes CLI detection rows while the first check is pending", async () => {
   releaseRead?.();
   expect(await screen.findByTestId("cli-codex")).toBeTruthy();
   expect(screen.queryByTestId("status-loading")).toBeNull();
-}, 15_000);
+});
 
 it("does not render resolved executable paths for installed CLIs", async () => {
   (window as unknown as { __wdio_mocks__?: unknown }).__wdio_mocks__ = {

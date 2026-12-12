@@ -66,7 +66,7 @@ impl PlacementReceipt {
     /// `renderedAt` is whole Unix seconds, as the extension writes it.
     pub fn counts_as_placed_at(&self, now_unix: i64) -> bool {
         let age = now_unix - self.rendered_at;
-        age <= RECEIPT_MAX_AGE_SECS && age >= -RECEIPT_MAX_FUTURE_SKEW_SECS
+        (-RECEIPT_MAX_FUTURE_SKEW_SECS..=RECEIPT_MAX_AGE_SECS).contains(&age)
     }
 }
 
@@ -92,7 +92,7 @@ impl PlacementReceiptStore {
         if let Some(dir) = std::env::var_os("AGENTGAUGE_DATA_DIR") {
             return Some(Self::in_directory(dir));
         }
-        let home = std::env::var_os("HOME")?;
+        let home = crate::shared::app_support::home_directory()?.into_os_string();
         let directory = crate::shared::app_support::app_support_dir(&home);
         Some(Self::in_directory(directory))
     }

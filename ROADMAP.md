@@ -25,7 +25,7 @@ The current implementation includes:
 - A macOS WidgetKit extension built separately and manually placed by the user. Gallery availability has not yet been confirmed in the documented verification environment.
 - Onboarding, settings, and durable local state.
 
-macOS is the only exercised desktop platform. Windows and Linux are not verified. Release readiness is not implied by this feature inventory: native packaging, focused end-to-end checks, the outstanding suite failures, and the policy questions in the feature lock must be closed or explicitly accepted before publishing.
+macOS and Windows (x86_64) are exercised desktop platforms; Linux is not verified. Windows still has no published installer, desktop widget, or in-app updater channel. Release readiness is not implied by this feature inventory: native packaging, focused end-to-end checks, the outstanding suite failures, and the policy questions in the feature lock must be closed or explicitly accepted before publishing.
 
 ## Next roadmap work
 
@@ -88,7 +88,7 @@ macOS is the only exercised desktop platform. Windows and Linux are not verified
 - Do not invent usage, model-to-entitlement mappings, reset windows, or costs.
 - A prompt cannot open or restart a provider's usage window; `sendPing` and kickoff consume quota.
 - Do not imply AgentGauge installs or detects placement of the macOS system widget.
-- Do not claim Windows/Linux or non-macOS widget support without target-specific evidence.
+- Do not claim Linux support, or non-macOS widget support, without target-specific evidence. Windows app support (build, unit tests, targeted e2e specs, installers) has target-specific evidence; the full e2e suite has not been run on Windows, and its widget does not exist.
 - Do not treat connected-plan readers as a complete native OpenCode harness integration.
 - Cloud synchronization and a hosted backend are not currently planned.
 - Do not add features to a locked release silently. Versioned changes require the change-control process in the feature lock.

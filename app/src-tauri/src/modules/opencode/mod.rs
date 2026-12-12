@@ -14,6 +14,11 @@
 //!   documented quota endpoint. The key never leaves this process except in
 //!   that one request, and is never logged, persisted, or sent over IPC.
 //!
+//! OpenCode 1.19 removed both the `api` command and `auth export`; when
+//! either is unavailable the catalog falls back to `opencode models` plus
+//! the credential store at `~/.local/share/opencode/auth.json` (XDG data
+//! home honoured), so connected plans still appear on current releases.
+//!
 //! If OpenCode is not installed, every call fails with `ProviderMissing` and
 //! the UI says so — Codex usage is unaffected.
 
@@ -131,17 +136,43 @@ impl OpenCodeCatalog {
 
     /// The same read with an explicit retry pause, so tests exercise the
     /// retry rule without waiting out real boot pauses.
-    fn read_with_retry_pause<T>(mut fetch: T, pause: Duration) -> Result<Self, Error>
+    fn read_with_retry_pause<T>(fetch: T, pause: Duration) -> Result<Self, Error>
     where
         T: FnMut(&[&str]) -> Result<String, Error>,
     {
-        let listing = read_listing_with_retry(&mut fetch, pause)?;
-        let entries: Vec<ExportEntry> = decode(&fetch(&["auth", "export"])?)?;
-        Ok(Self {
-            connected: listing.data.iter().map(|item| item.id.clone()).collect(),
-            details: listing.data,
-            entries,
-        })
+        Self::read_with_auth_path(fetch, pause, default_auth_path().as_deref())
+    }
+
+    fn read_with_auth_path<T>(
+        mut fetch: T,
+        pause: Duration,
+        auth_path: Option<&std::path::Path>,
+    ) -> Result<Self, Error>
+    where
+        T: FnMut(&[&str]) -> Result<String, Error>,
+    {
+        let listing = match read_listing_with_retry(&mut fetch, pause, &v2_listing_args()) {
+            Ok(listing) if !listing.data.is_empty() => Ok(listing),
+            Ok(empty) => {
+                read_listing_with_retry(&mut fetch, pause, &listing_args())
+                    .or(Ok::<_, Error>(empty))
+            }
+            Err(_) => read_listing_with_retry(&mut fetch, pause, &listing_args()),
+        };
+        match listing {
+            Ok(listing) => {
+                let entries: Vec<ExportEntry> = fetch(&["auth", "export"])
+                    .ok()
+                    .and_then(|output| decode(&output).ok())
+                    .unwrap_or_else(|| read_auth_entries(auth_path));
+                Ok(Self {
+                    connected: listing.data.iter().map(|item| item.id.clone()).collect(),
+                    details: listing.data,
+                    entries,
+                })
+            }
+            Err(_) => fallback_catalog(&mut fetch, auth_path),
+        }
     }
 
     /// The connected coding subscriptions, in the order OpenCode listed them.
@@ -213,19 +244,16 @@ fn decode<T: serde::de::DeserializeOwned>(stdout: &str) -> Result<T, Error> {
     })
 }
 
-/// Reads the connected-provider listing, retrying an empty answer.
-///
-/// The invocation pins `location[directory]` to the user's home: OpenCode's
-/// default location is the daemon's own spawn directory, which is arbitrary
-/// from this app's perspective. The raw `get /api/provider` path is used
-/// because the operation-id spelling changed between OpenCode releases while
-/// the route itself did not.
-fn read_listing_with_retry<T>(fetch: T, pause: Duration) -> Result<ListingResponse, Error>
+/// Reads the connected-provider listing with one argument shape,
+/// retrying an empty answer until the daemon has booted.
+fn read_listing_with_retry<T>(
+    fetch: &mut T,
+    pause: Duration,
+    args: &[String],
+) -> Result<ListingResponse, Error>
 where
     T: FnMut(&[&str]) -> Result<String, Error>,
 {
-    let mut fetch = fetch;
-    let args = listing_args();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut attempts = 0;
     loop {
@@ -238,18 +266,150 @@ where
     }
 }
 
+/// Builds a catalog without the `api` listing command.
+///
+/// Newer OpenCode releases removed `opencode api`, so the listing call
+/// fails outright or answers with help text that will not decode. The
+/// fallback derives the connected set from `opencode models` (every
+/// provider OpenCode can route to) plus the credential store, which is
+/// also where stored keys come from when `auth export` is gone. A missing
+/// models call still fails the read — there is no honest catalog without
+/// either source.
+fn fallback_catalog<T>(
+    fetch: &mut T,
+    auth_path: Option<&std::path::Path>,
+) -> Result<OpenCodeCatalog, Error>
+where
+    T: FnMut(&[&str]) -> Result<String, Error>,
+{
+    let models_output = fetch(&["models"])?;
+    let entries = read_auth_entries(auth_path);
+    let mut ids: Vec<String> = Vec::new();
+    for model in parse_model_listing(&models_output) {
+        if !ids.contains(&model.provider_id) {
+            ids.push(model.provider_id);
+        }
+    }
+    for entry in &entries {
+        if !ids.contains(&entry.integration_id) {
+            ids.push(entry.integration_id.clone());
+        }
+    }
+    let details = ids
+        .iter()
+        .map(|id| ProviderListing {
+            id: id.clone(),
+            name: id.clone(),
+            _activation: String::new(),
+            settings: ListingSettings::default(),
+        })
+        .collect();
+    Ok(OpenCodeCatalog {
+        connected: ids,
+        details,
+        entries,
+    })
+}
+
+/// Reads credential entries from OpenCode's auth store.
+///
+/// The store maps provider ids to `{type, key}` records. An `api` record
+/// becomes the `key` credential kind the rest of this module already
+/// understands; anything else (OAuth and friends) carries no usable key,
+/// exactly as an export entry of that kind would.
+fn read_auth_entries(path: Option<&std::path::Path>) -> Vec<ExportEntry> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) else {
+        return Vec::new();
+    };
+    map.into_iter()
+        .map(|(integration_id, value)| {
+            let kind = value
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let (mapped_kind, key) = if kind == "api" {
+                (
+                    "key".to_string(),
+                    value
+                        .get("key")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                )
+            } else {
+                (kind.to_string(), None)
+            };
+            ExportEntry {
+                integration_id,
+                value: ExportValue {
+                    kind: mapped_kind,
+                    key,
+                },
+            }
+        })
+        .collect()
+}
+
+/// The credential store path: `$XDG_DATA_HOME/opencode/auth.json`, or the
+/// same file under the home directory. Mirrors the session database path
+/// resolution in `db`.
+fn default_auth_path() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        candidates.push(data_home.join("opencode").join("auth.json"));
+    }
+    if let Some(home) = crate::shared::app_support::home_directory() {
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json"),
+        );
+        #[cfg(target_os = "macos")]
+        candidates.push(
+            home.join("Library/Application Support")
+                .join("opencode")
+                .join("auth.json"),
+        );
+    }
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
+}
+
 /// The CLI arguments for the provider listing, with the home directory
 /// pinned as the location when the platform exposes one.
 fn listing_args() -> Vec<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok();
-    let mut args = vec![
+    with_location_param(vec![
         "api".to_string(),
         "get".to_string(),
         "/api/provider".to_string(),
-    ];
-    if let Some(home) = home {
+    ])
+}
+
+/// The v2 operation-id spelling of the same listing.
+///
+/// Preferred over the v1 raw-route call when the resolved binary is
+/// OpenCode 2; on a v1 binary this call fails and the caller falls back
+/// to [`listing_args`].
+fn v2_listing_args() -> Vec<String> {
+    with_location_param(vec!["api".to_string(), "provider.list".to_string()])
+}
+
+fn with_location_param(mut args: Vec<String>) -> Vec<String> {
+    if let Some(home) =
+        crate::shared::app_support::home_directory().map(|path| path.to_string_lossy().into_owned())
+    {
         args.push("--param".to_string());
         args.push(format!("location[directory]={home}"));
     }
@@ -282,14 +442,25 @@ fn parse_model_listing(output: &str) -> Vec<OpenCodeModel> {
         .collect()
 }
 
+/// The OpenCode binary this process uses: a v2 binary when one is
+/// present anywhere on the search path, else the first candidate in
+/// plain resolution order (v1). Both lines install as `opencode`, so
+/// PATH order alone cannot express the preference. The version probe
+/// behind the preference is cached against the candidate set inside
+/// [`executable::resolve_preferring_major`], so an OpenCode installed
+/// while the app runs is picked up without re-spawning `--version` on
+/// every call.
+fn resolve_opencode() -> Option<executable::ResolvedExecutable> {
+    executable::resolve_preferring_major(OPENCODE_EXECUTABLE, "AGENTGAUGE_OPENCODE_PATH", 2)
+}
+
 fn run_capture(args: &[&str], timeout: Duration) -> Result<String, Error> {
-    let resolved = executable::resolve(OPENCODE_EXECUTABLE, "AGENTGAUGE_OPENCODE_PATH")
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::ProviderMissing,
-                executable::not_found_reason("AGENTGAUGE_OPENCODE_PATH"),
-            )
-        })?;
+    let resolved = resolve_opencode().ok_or_else(|| {
+        Error::new(
+            ErrorKind::ProviderMissing,
+            executable::not_found_reason("AGENTGAUGE_OPENCODE_PATH"),
+        )
+    })?;
     let mut child = resolved
         .command()
         .args(args)
@@ -617,8 +788,165 @@ mod tests {
             Duration::ZERO,
         )
         .expect("reads");
-        assert_eq!(calls, EMPTY_LIST_RETRIES + 1);
+        // Both shapes settle empty after their own bounded retries.
+        assert_eq!(calls, 2 * (EMPTY_LIST_RETRIES + 1));
         assert!(catalog.subscriptions().is_empty());
+    }
+
+    fn temp_auth_file(name: &str, contents: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "agentgauge-opencode-auth-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create auth fixture directory");
+        let path = dir.join("auth.json");
+        std::fs::write(&path, contents).expect("write auth fixture");
+        path
+    }
+
+    const AUTH_STORE: &str = r#"{
+        "zai-coding-plan": {"type": "api", "key": "test-key"},
+        "minimax-coding-plan": {"type": "api", "key": "k2"},
+        "oauth-plan": {"type": "oauth", "refresh": "r"}
+    }"#;
+
+    #[test]
+    fn an_empty_v2_listing_falls_through_to_the_v1_route() {
+        let catalog = OpenCodeCatalog::read_with_retry_pause(
+            |args| {
+                if args.get(1) == Some(&"provider.list") {
+                    return Ok(r#"{"data":[]}"#.to_string());
+                }
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Ok("[]".to_string())
+                }
+            },
+            Duration::ZERO,
+        )
+        .expect("reads");
+        assert!(catalog
+            .subscriptions()
+            .iter()
+            .any(|sub| sub.provider_id == "zai-coding-plan"));
+    }
+
+    #[test]
+    fn a_missing_api_command_falls_back_to_models_and_the_auth_store() {
+        let auth_path = temp_auth_file("api-fallback", AUTH_STORE);
+        let catalog = OpenCodeCatalog::read_with_auth_path(
+            |args| {
+                if args[0] == "models" {
+                    Ok("openai/gpt-x\nzai-coding-plan/glm-5.3\n".to_string())
+                } else {
+                    Err(Error::provider_error("no such command: api"))
+                }
+            },
+            Duration::ZERO,
+            Some(&auth_path),
+        )
+        .expect("fallback reads");
+        let _ = std::fs::remove_dir_all(auth_path.parent().expect("fixture directory"));
+
+        assert!(catalog.is_connected("openai"));
+        let subscriptions = catalog.subscriptions();
+        let ids: Vec<&str> = subscriptions
+            .iter()
+            .map(|sub| sub.provider_id.as_str())
+            .collect();
+        assert_eq!(ids, ["zai-coding-plan", "minimax-coding-plan"]);
+        let zai = catalog
+            .subscriptions()
+            .into_iter()
+            .find(|sub| sub.provider_id == "zai-coding-plan")
+            .expect("listed");
+        assert_eq!(zai.label, "Z.AI");
+        assert_eq!(zai.credential, CredentialOrigin::Stored);
+        assert_eq!(
+            catalog.api_key("zai-coding-plan").expect("reads"),
+            Some("test-key".to_string())
+        );
+        assert_eq!(catalog.api_key("oauth-plan").expect("reads"), None);
+    }
+
+    #[test]
+    fn a_missing_auth_export_falls_back_to_the_auth_store_entries() {
+        let auth_path = temp_auth_file("export-fallback", AUTH_STORE);
+        let catalog = OpenCodeCatalog::read_with_auth_path(
+            |args| {
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Err(Error::provider_error("no such command: auth export"))
+                }
+            },
+            Duration::ZERO,
+            Some(&auth_path),
+        )
+        .expect("export fallback reads");
+        let _ = std::fs::remove_dir_all(auth_path.parent().expect("fixture directory"));
+
+        assert_eq!(
+            catalog.api_key("zai-coding-plan").expect("reads"),
+            Some("test-key".to_string())
+        );
+        assert_eq!(
+            catalog.api_key("minimax-coding-plan").expect("reads"),
+            Some("k2".to_string())
+        );
+    }
+
+    #[test]
+    fn the_v2_listing_is_tried_before_the_v1_route() {
+        let mut seen: Vec<String> = Vec::new();
+        let catalog = OpenCodeCatalog::read_with_retry_pause(
+            |args| {
+                seen.push(args.join(" "));
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Ok("[]".to_string())
+                }
+            },
+            Duration::ZERO,
+        )
+        .expect("reads");
+        assert!(catalog
+            .subscriptions()
+            .iter()
+            .any(|sub| sub.provider_id == "zai-coding-plan"));
+        assert!(
+            seen.iter().any(|call| call.contains("provider.list")),
+            "v2 operation call missing from {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|call| call.contains("api get")),
+            "v1 route must not be called when v2 answers: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_v2_listing_falls_back_to_the_v1_route() {
+        let catalog = OpenCodeCatalog::read_with_retry_pause(
+            |args| {
+                if args.get(1) == Some(&"provider.list") {
+                    return Err(Error::provider_error("unknown operation"));
+                }
+                if args[0] == "api" {
+                    Ok(LISTING.to_string())
+                } else {
+                    Ok("[]".to_string())
+                }
+            },
+            Duration::ZERO,
+        )
+        .expect("reads");
+        assert!(catalog
+            .subscriptions()
+            .iter()
+            .any(|sub| sub.provider_id == "zai-coding-plan"));
     }
 
     #[test]

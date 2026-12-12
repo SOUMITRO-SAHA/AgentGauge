@@ -445,9 +445,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live probe: requires a real codex on PATH"]
     fn probe_reads_a_version() {
         let version = probe(CODEX_EXECUTABLE, "AGENTGAUGE_CODEX_PATH", "Codex CLI")
-            .expect("codex is installed in CI");
+            .expect("codex is on PATH for this ignored live probe");
         assert!(version.starts_with("codex-cli"));
     }
 

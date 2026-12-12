@@ -1036,9 +1036,7 @@ fn database_path(
 /// `None` when OpenCode has no database, has never run those providers, or its
 /// schema has moved — all of which mean "no local record", never a failure.
 pub fn local_usage_for(provider_ids: &[&str]) -> Option<LocalUsage> {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from);
+    let home = crate::shared::app_support::home_directory();
     let xdg_data = std::env::var_os("XDG_DATA_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from);

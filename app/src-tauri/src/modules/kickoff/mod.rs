@@ -210,6 +210,7 @@ impl KickoffSchedule {
 
     /// Whether any subscription is opted in — the condition for the system
     /// scheduler to be installed.
+    #[cfg(test)]
     pub fn any_enabled(&self) -> bool {
         self.subscriptions.iter().any(|sub| sub.enabled)
     }
@@ -222,19 +223,19 @@ pub struct KickoffStore {
 }
 
 impl KickoffStore {
-    /// Resolves the store from `$HOME`.
+    /// Resolves the store from the platform home directory.
     ///
-    /// `None` when `HOME` is unset: without a home directory there is nowhere
+    /// `None` when no home directory is exposed: without one there is nowhere
     /// to share the schedule from, and the kickoff surfaces as unsupported
     /// rather than pretending to be configured.
     pub fn from_env() -> Option<Self> {
-        let home = std::env::var_os("HOME")?;
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("AGENTGAUGE_DATA_DIR") {
             return Some(Self {
                 path: PathBuf::from(dir).join(SCHEDULE_FILE_NAME),
             });
         }
+        let home = crate::shared::app_support::home_directory()?.into_os_string();
         let filename = if cfg!(debug_assertions) {
             "kickoff-dev.json"
         } else {
@@ -324,11 +325,22 @@ impl KickoffStore {
         self.update_checked(kind, |sub| Ok(change(sub)))
     }
 
+    /// Acquires the cross-process lock serializing schedule transactions.
+    ///
+    /// The holder must keep the guard alive across its whole
+    /// load-modify-save sequence: two processes (GUI hooks and whichever
+    /// process is ticking) otherwise interleave loads and saves, losing
+    /// updates — and two tickers could both fire the same due kickoff.
+    pub fn acquire_lock(&self) -> Result<crate::shared::file_lock::FileLock, Error> {
+        crate::shared::file_lock::acquire(&self.path.with_extension("lock"))
+    }
+
     fn update_checked(
         &self,
         kind: ProviderKind,
         change: impl FnOnce(KickoffSubscription) -> Result<KickoffSubscription, Error>,
     ) -> Result<KickoffSubscription, Error> {
+        let _lock = self.acquire_lock()?;
         let mut schedule = self.load();
         let position = schedule
             .subscriptions

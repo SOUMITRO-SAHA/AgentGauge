@@ -17,7 +17,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "icons:generate": "bun run scripts/generate-icons.ts",
-    "e2e:build": "bun run build:e2e && touch src-tauri/build.rs && cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol",
+    "e2e:build": "bun run build:e2e && bun -e \"import { utimesSync } from 'node:fs'; utimesSync('src-tauri/build.rs', new Date(), new Date())\" && cd src-tauri && cargo build --features custom-protocol",
     "e2e": "bun run e2e:build && wdio run ./e2e/wdio.conf.ts",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -27,6 +27,7 @@
     "widget:dev:clean": "bash scripts/clean-widget-dev.sh",
     "widget:refresh": "bash scripts/refresh-widgets.sh",
     "build:mac": "tauri build --bundles app && ./src-tauri/widget/build-widget.sh all ./src-tauri/target/release/bundle/macos/AgentGauge.app",
+    "build:win": "tauri build --bundles nsis,msi",
     "build:install": "bash scripts/build-install-agentgauge.sh"
   },
   "dependencies": {

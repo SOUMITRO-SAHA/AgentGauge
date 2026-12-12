@@ -11,6 +11,7 @@ pub mod database;
 pub mod domain;
 pub mod error;
 pub mod executable;
+pub mod file_lock;
 pub mod logging;
 pub mod platform;
 pub mod protocol;

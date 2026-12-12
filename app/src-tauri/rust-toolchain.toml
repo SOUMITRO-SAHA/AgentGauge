@@ -13,7 +13,10 @@
 # The targets list makes rustup materialize both macOS architectures with
 # the pinned toolchain wherever this file resolves — required for the
 # `--target universal-apple-darwin` release build, which fails at the Intel
-# half if only the host target is installed.
+# half if only the host target is installed. The host target itself (MSVC
+# on Windows) is always installed with the pinned channel, so it is not
+# listed here; listing it would download the Windows stdlib on macOS and
+# Linux checkouts too.
 
 [toolchain]
 channel = "1.97.1"

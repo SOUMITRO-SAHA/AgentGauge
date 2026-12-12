@@ -1,0 +1,43 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Type-check and build the frontend
+        working-directory: app
+        run: bun run build
+
+      - name: Run frontend unit tests
+        working-directory: app
+        run: bun run test
+
+      - name: Check Rust formatting
+        working-directory: app/src-tauri
+        run: cargo fmt -- --check
+
+      - name: Run Rust unit tests
+        working-directory: app/src-tauri
+        run: cargo test --features testkit --lib
+
+      - name: Lint Rust
+        working-directory: app/src-tauri
+        run: cargo clippy --features testkit --all-targets -- -D warnings
