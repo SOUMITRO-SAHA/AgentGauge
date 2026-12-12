@@ -109,6 +109,17 @@ impl ProviderRegistry {
         self.find(kind)?.read_account_usage()
     }
 
+    /// Reads account activity over an explicit window, for providers whose
+    /// API accepts one. The stats backfill walks older history through here.
+    pub fn account_usage_between(
+        &self,
+        kind: ProviderKind,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<AccountUsage, Error> {
+        self.find(kind)?.read_account_usage_between(from_ms, to_ms)
+    }
+
     pub fn local_usage(&self, kind: ProviderKind) -> Result<Option<LocalUsage>, Error> {
         Ok(self.find(kind)?.read_local_usage())
     }

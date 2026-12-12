@@ -507,6 +507,95 @@ export const AccountUsage = Schema.Struct({
 });
 export type AccountUsage = typeof AccountUsage.Type;
 
+/**
+ * Which lens a stored row came from: the provider's own account read, or the
+ * app's derivation from the user's harness files. The two are different
+ * quantities and are never summed — the same rule the database key enforces.
+ */
+export const StatsSource = Schema.Literals(["account", "local"]);
+export type StatsSource = typeof StatsSource.Type;
+
+/**
+ * One stored day. Every counter but `tokens` is nullable because providers
+ * genuinely differ: `null` means "not reported", never zero.
+ */
+export const StoredDayRow = Schema.Struct({
+  day: Schema.String,
+  tokens: Schema.Number,
+  requests: Schema.NullOr(Schema.Number),
+  promptTokens: Schema.NullOr(Schema.Number),
+  cachedTokens: Schema.NullOr(Schema.Number),
+  outputTokens: Schema.NullOr(Schema.Number),
+  sessions: Schema.NullOr(Schema.Number),
+});
+export type StoredDayRow = typeof StoredDayRow.Type;
+
+/** One model's share of one stored day. */
+export const StoredModelDayRow = Schema.Struct({
+  day: Schema.String,
+  modelId: Schema.String,
+  tokens: Schema.Number,
+  requests: Schema.NullOr(Schema.Number),
+});
+export type StoredModelDayRow = typeof StoredModelDayRow.Type;
+
+/** One model's total across the requested range, grouped by the database. */
+export const StoredModelTotal = Schema.Struct({
+  modelId: Schema.String,
+  tokens: Schema.Number,
+  requests: Schema.NullOr(Schema.Number),
+});
+export type StoredModelTotal = typeof StoredModelTotal.Type;
+
+/**
+ * Range totals, aggregated in SQL. A counter stands at `null` when no day in
+ * the range reported it — a partly-reported counter is unreported, not zero.
+ */
+export const StoredRangeTotals = Schema.Struct({
+  tokens: Schema.Number,
+  requests: Schema.NullOr(Schema.Number),
+  sessions: Schema.NullOr(Schema.Number),
+  peakDailyTokens: Schema.NullOr(Schema.Number),
+  promptTokens: Schema.NullOr(Schema.Number),
+  cachedTokens: Schema.NullOr(Schema.Number),
+});
+export type StoredRangeTotals = typeof StoredRangeTotals.Type;
+
+/**
+ * What is actually stored for one provider and lens, beside what the provider
+ * said about its whole window. `firstDay`/`lastDay` bound what a range can be
+ * filled from; `backfillCursor` is the oldest day not yet walked to.
+ */
+export const StoredCoverage = Schema.Struct({
+  provider: ProviderKind,
+  source: StatsSource,
+  lastFetchedAt: Schema.NullOr(Schema.Number),
+  firstDay: Schema.NullOr(Schema.String),
+  lastDay: Schema.NullOr(Schema.String),
+  backfillCursor: Schema.NullOr(Schema.String),
+  headlineTokens: Schema.NullOr(Schema.Number),
+  headlineRequests: Schema.NullOr(Schema.Number),
+  windowDays: Schema.NullOr(Schema.Number),
+  windowPromptTokens: Schema.NullOr(Schema.Number),
+  windowCachedTokens: Schema.NullOr(Schema.Number),
+  windowHitRate: Schema.NullOr(Schema.Number),
+});
+export type StoredCoverage = typeof StoredCoverage.Type;
+
+/** Everything one stored range needs, answered in a single round trip. */
+export const StoredStatsReport = Schema.Struct({
+  provider: ProviderKind,
+  source: StatsSource,
+  from: Schema.String,
+  to: Schema.String,
+  totals: StoredRangeTotals,
+  days: Schema.Array(StoredDayRow),
+  modelDays: Schema.Array(StoredModelDayRow),
+  models: Schema.Array(StoredModelTotal),
+  coverage: StoredCoverage,
+});
+export type StoredStatsReport = typeof StoredStatsReport.Type;
+
 export const ProviderStatus = Schema.Struct({
   kind: ProviderKind,
   executable: Schema.String,
@@ -730,6 +819,14 @@ export const AppRequest = Schema.Union([
   Schema.Struct({ type: Schema.Literal("readUsageFor"), provider: ProviderKind }),
   Schema.Struct({ type: Schema.Literal("readAccountUsage"), provider: ProviderKind }),
   Schema.Struct({ type: Schema.Literal("readLocalUsage"), provider: ProviderKind }),
+  Schema.Struct({
+    type: Schema.Literal("readStoredStats"),
+    provider: ProviderKind,
+    source: StatsSource,
+    from: Schema.String,
+    to: Schema.String,
+  }),
+  Schema.Struct({ type: Schema.Literal("clearStoredStats") }),
   Schema.Struct({ type: Schema.Literal("readPlan"), provider: ProviderKind }),
   Schema.Struct({
     type: Schema.Literal("sendPing"),
@@ -815,6 +912,8 @@ export const AppResponse = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("accountUsage"), usage: AccountUsage }),
   Schema.Struct({ type: Schema.Literal("localUsage"), usage: Schema.NullOr(LocalUsage) }),
+  Schema.Struct({ type: Schema.Literal("storedStats"), report: StoredStatsReport }),
+  Schema.Struct({ type: Schema.Literal("storedStatsCleared") }),
   Schema.Struct({ type: Schema.Literal("plan"), plan: Schema.NullOr(PlanKind) }),
   Schema.Struct({ type: Schema.Literal("ping"), outcome: PingOutcome }),
   Schema.Struct({
@@ -1027,6 +1126,28 @@ export const getAccountUsage = (provider: ProviderKind) =>
 export const getLocalUsage = (provider: ProviderKind) =>
   request({ type: "readLocalUsage", provider }).pipe(
     Effect.map((response) => expectType(response, "localUsage").usage),
+  );
+
+/**
+ * Reads stored usage history for one provider and lens over an inclusive
+ * `YYYY-MM-DD` day range, with the coverage bounding what is stored.
+ */
+export const getStoredStats = (
+  provider: ProviderKind,
+  source: StatsSource,
+  from: string,
+  to: string,
+) =>
+  request({ type: "readStoredStats", provider, source, from, to }).pipe(
+    Effect.map((response) => expectType(response, "storedStats").report),
+  );
+
+/** Deletes all stored usage history on this device. Live readings are unaffected. */
+export const clearStoredStats = () =>
+  request({ type: "clearStoredStats" }).pipe(
+    Effect.map((response) => {
+      expectType(response, "storedStatsCleared");
+    }),
   );
 
 /** Reads the account plan tier, which an API-key account does not have. */

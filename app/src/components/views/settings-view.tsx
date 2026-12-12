@@ -11,6 +11,9 @@
  * Feedback opens the project's issue forms with build facts prefilled, and
  * Support lists where the project accepts contributions.
  *
+ * Stored history holds the deletion control for the on-device stats store:
+ * what the app keeps, and the one action that removes it.
+ *
  * The only durable preference so far — which destination reopens on launch —
  * is chosen by using the navigation itself, so there is no toggle to render
  * here and none is invented.
@@ -21,6 +24,7 @@
 
 import { AboutPanel } from "~/components/settings/about-panel";
 import { FeedbackPanel } from "~/components/settings/feedback-panel";
+import { StoredHistoryPanel } from "~/components/settings/stored-history-panel";
 import { SupportPanel } from "~/components/settings/support-panel";
 import { SystemWidgetGuide } from "~/components/widget/system-widget-guide";
 import { ViewHeader } from "~/components/views/view-header";
@@ -40,6 +44,8 @@ export function SettingsView({ visible }: { readonly visible: boolean }) {
         <AboutPanel />
         <FeedbackPanel />
       </div>
+
+      <StoredHistoryPanel />
 
       <SystemWidgetGuide />
 

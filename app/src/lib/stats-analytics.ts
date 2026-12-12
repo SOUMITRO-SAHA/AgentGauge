@@ -211,6 +211,120 @@ export function providerDailyCostValues(
     });
 }
 
+/** The preset ranges the stored-history panel offers, today included. */
+export type RangePreset = "today" | "7d" | "30d" | "90d";
+
+/** A range choice: a preset counted back from today, or explicit day keys. */
+export type StatsRangeSelection =
+  | { readonly preset: RangePreset }
+  | { readonly preset: "custom"; readonly from: string; readonly to: string };
+
+const PRESET_DAYS: Readonly<Record<RangePreset, number>> = {
+  today: 0,
+  "7d": 6,
+  "30d": 29,
+  "90d": 89,
+};
+
+/** The inclusive `[from, to]` a preset names, counted back from `today`. */
+export function presetRange(
+  preset: RangePreset,
+  today: string,
+): { readonly from: string; readonly to: string } {
+  return {
+    from: addDaysToDayKey(today, -PRESET_DAYS[preset]) ?? today,
+    to: today,
+  };
+}
+
+/** Resolves a selection against the given today, presets included. */
+export function resolveRange(
+  selection: StatsRangeSelection,
+  today: string,
+): { readonly from: string; readonly to: string } {
+  return selection.preset === "custom"
+    ? { from: selection.from, to: selection.to }
+    : presetRange(selection.preset, today);
+}
+
+/** The day key `days` whole days after `day`, or null when it is not a day. */
+export function addDaysToDayKey(day: string, days: number): string | null {
+  const timestamp = utcDay(day);
+  return timestamp === null ? null : isoDay(timestamp + days * DAY_MS);
+}
+
+/** Every day key of the inclusive range, or none when it cannot be walked. */
+export function rangeDays(from: string, to: string): string[] {
+  const first = utcDay(from);
+  const last = utcDay(to);
+  if (first === null || last === null || first > last) return [];
+  const days: string[] = [];
+  for (let timestamp = first; timestamp <= last; timestamp += DAY_MS) {
+    days.push(isoDay(timestamp));
+  }
+  return days;
+}
+
+/** The UTC day key a timestamp falls in. */
+export function dayKeyOfTimestamp(timestamp: number): string {
+  return isoDay(timestamp);
+}
+
+/**
+ * The day key a calendar pick names, in the picker's own local days.
+ *
+ * A picked calendar day is a local calendar fact; converting through UTC
+ * would move it by a day for most of the planet. The stored keys are UTC
+ * days, and a custom range is the user naming local days to ask about —
+ * the panel labels it as the range it asked for, so the two stay honest.
+ */
+export function dayKeyFromDate(date: Date): string {
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** The local calendar date a day key names, or null when it is not a day. */
+export function dateFromDayKey(day: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = new Date(year, month - 1, Number(match[3]));
+  const valid =
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === Number(match[3]);
+  return valid ? date : null;
+}
+
+/**
+ * What a requested range cannot be filled from, given stored coverage.
+ *
+ * `empty` is its own answer — nothing stored at all — rather than a gap on
+ * both sides, because "no history yet" and "history starts later than you
+ * asked" call for different words on screen.
+ */
+export function rangeCoverageGaps(report: {
+  readonly from: string;
+  readonly to: string;
+  readonly coverage: Ipc.StoredCoverage;
+}): {
+  readonly empty: boolean;
+  readonly missingBefore: boolean;
+  readonly missingAfter: boolean;
+} {
+  const { firstDay, lastDay } = report.coverage;
+  if (firstDay === null && lastDay === null) {
+    return { empty: true, missingBefore: false, missingAfter: false };
+  }
+  return {
+    empty: false,
+    missingBefore: firstDay !== null && report.from < firstDay,
+    missingAfter: lastDay !== null && report.to > lastDay,
+  };
+}
+
 function groupByDay<T extends { readonly day: string }>(
   items: readonly T[],
 ): Map<string, T[]> {

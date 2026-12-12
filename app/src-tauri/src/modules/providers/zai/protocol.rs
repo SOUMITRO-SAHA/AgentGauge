@@ -32,7 +32,7 @@ pub const USAGE_DETAIL_PATH: &str = "/api/monitor/credit-usage/usage-detail";
 
 /// How many days of history one analytics read asks for. The endpoint rejects
 /// spans above 31, and 30 keeps every request legal without chunking.
-const ANALYTICS_WINDOW_DAYS: i64 = 30;
+pub(crate) const ANALYTICS_WINDOW_DAYS: i64 = 30;
 
 /// Asia/Shanghai's fixed offset. The vendor interprets monitor request ranges
 /// and bucket labels in UTC+8; the offset is permanent there (no DST).
@@ -343,13 +343,23 @@ impl WireNumber {
 /// The vendor rejects spans above 31 days and interprets the range in
 /// Asia/Shanghai, so both bounds are formatted in UTC+8 with the space and
 /// colons percent-encoded exactly as the vendor's own client encodes them.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn model_usage_query(now_ms: i64) -> String {
     let end_secs = now_ms / 1000;
     let start_secs = end_secs - ANALYTICS_WINDOW_DAYS * 86_400;
+    model_usage_query_between(start_secs * 1000, end_secs * 1000)
+}
+
+/// The query string for one analytics read over an explicit window.
+///
+/// The caller owns the span: the vendor rejects spans above 31 days, so a
+/// history walk steps backwards in windows of [`ANALYTICS_WINDOW_DAYS`] days
+/// rather than asking for the whole span at once.
+pub fn model_usage_query_between(start_ms: i64, end_ms: i64) -> String {
     format!(
         "{MODEL_USAGE_PATH}?startTime={}&endTime={}",
-        encode_query_value(format_utc8(start_secs)),
-        encode_query_value(format_utc8(end_secs)),
+        encode_query_value(format_utc8(start_ms / 1000)),
+        encode_query_value(format_utc8(end_ms / 1000)),
     )
 }
 
@@ -359,8 +369,17 @@ pub fn model_usage_query(now_ms: i64) -> String {
 ///
 /// `usageType=MODEL` is not optional. The endpoint answers an empty body
 /// without it, which reads as "no cache data" for a window that has plenty.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn usage_detail_query(now_ms: i64) -> String {
-    let window = model_usage_query(now_ms);
+    let end_secs = now_ms / 1000;
+    let start_secs = end_secs - ANALYTICS_WINDOW_DAYS * 86_400;
+    usage_detail_query_between(start_secs * 1000, end_secs * 1000)
+}
+
+/// The cache read's query over an explicit window: the model-scoped detail
+/// endpoint over the very same window [`model_usage_query_between`] asks for.
+pub fn usage_detail_query_between(start_ms: i64, end_ms: i64) -> String {
+    let window = model_usage_query_between(start_ms, end_ms);
     let range = window
         .split_once('?')
         .map(|(_, query)| query)
@@ -1269,6 +1288,40 @@ mod tests {
     #[test]
     fn garbage_is_rejected_by_the_cache_decoder() {
         assert!(decode_cache_stats("not json").is_err());
+    }
+
+    #[test]
+    fn the_between_query_asks_for_the_given_window_in_utc8() {
+        // 1_767_225_600_000 ms is 2026-01-01T00:00:00Z, i.e. 08:00 in UTC+8.
+        let start_ms = 1_767_225_600_000 - 86_400_000;
+        let query = model_usage_query_between(start_ms, 1_767_225_600_000);
+        assert!(query.starts_with(MODEL_USAGE_PATH), "path first: {query}");
+        assert!(
+            query.contains("startTime=2025-12-31%2008%3A00%3A00"),
+            "start is the caller's window start, UTC+8, encoded: {query}"
+        );
+        assert!(
+            query.contains("endTime=2026-01-01%2008%3A00%3A00"),
+            "end is the caller's window end, UTC+8, encoded: {query}"
+        );
+
+        let detail = usage_detail_query_between(start_ms, 1_767_225_600_000);
+        assert!(
+            detail.starts_with(USAGE_DETAIL_PATH),
+            "path first: {detail}"
+        );
+        assert!(
+            detail.contains("usageType=MODEL"),
+            "the model scope rides along: {detail}"
+        );
+        assert!(
+            detail.contains("startTime=2025-12-31%2008%3A00%3A00"),
+            "the cache read asks for the same window: {detail}"
+        );
+        assert!(
+            detail.contains("endTime=2026-01-01%2008%3A00%3A00"),
+            "the cache read asks for the same window: {detail}"
+        );
     }
 
     #[test]

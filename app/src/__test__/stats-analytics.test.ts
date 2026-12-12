@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  addDaysToDayKey,
   calendarDateRange,
   cumulativeCostSeries,
   costThresholdDay,
+  dateFromDayKey,
+  dayKeyFromDate,
+  dayKeyOfTimestamp,
+  presetRange,
   providerDailyCostValues,
+  rangeCoverageGaps,
+  rangeDays,
+  resolveRange,
   rollingSevenDayAverage,
   weeklyModelTimeline,
 } from "~/lib/stats-analytics";
@@ -134,6 +142,128 @@ describe("model-day coverage and costs", () => {
       { day: "2026-10-02", costUsd: null },
       { day: "2026-10-03", costUsd: null },
     ]);
+  });
+});
+
+describe("presetRange", () => {
+  it("counts inclusively backwards from the given today", () => {
+    expect(presetRange("today", "2026-10-13")).toEqual({
+      from: "2026-10-13",
+      to: "2026-10-13",
+    });
+    expect(presetRange("7d", "2026-10-13")).toEqual({
+      from: "2026-10-07",
+      to: "2026-10-13",
+    });
+    expect(presetRange("30d", "2026-10-13")).toEqual({
+      from: "2026-09-14",
+      to: "2026-10-13",
+    });
+    expect(presetRange("90d", "2026-10-13")).toEqual({
+      from: "2026-07-16",
+      to: "2026-10-13",
+    });
+  });
+
+  it("crosses month and year boundaries", () => {
+    expect(presetRange("7d", "2027-01-03")).toEqual({
+      from: "2026-12-28",
+      to: "2027-01-03",
+    });
+  });
+});
+
+describe("day-key arithmetic and conversion", () => {
+  it("adds and subtracts whole days on the day axis", () => {
+    expect(addDaysToDayKey("2026-10-13", -1)).toBe("2026-10-12");
+    expect(addDaysToDayKey("2026-10-13", 20)).toBe("2026-11-02");
+    expect(addDaysToDayKey("not-a-day", 1)).toBeNull();
+  });
+
+  it("lists every day of an inclusive range and refuses an inverted one", () => {
+    expect(rangeDays("2026-10-12", "2026-10-14")).toEqual([
+      "2026-10-12",
+      "2026-10-13",
+      "2026-10-14",
+    ]);
+    expect(rangeDays("2026-10-14", "2026-10-12")).toEqual([]);
+    expect(rangeDays("2026-10-12", "2026-10-12")).toEqual(["2026-10-12"]);
+  });
+
+  it("derives the UTC day key of a timestamp", () => {
+    expect(dayKeyOfTimestamp(1791878400000)).toBe("2026-10-13");
+  });
+
+  it("round-trips a calendar date through its day key", () => {
+    const picked = new Date(2026, 9, 13);
+    expect(dayKeyFromDate(picked)).toBe("2026-10-13");
+    const restored = dateFromDayKey("2026-10-13");
+    expect(restored?.getFullYear()).toBe(2026);
+    expect(restored?.getMonth()).toBe(9);
+    expect(restored?.getDate()).toBe(13);
+    expect(dateFromDayKey("not-a-day")).toBeNull();
+  });
+});
+
+describe("resolveRange", () => {
+  it("resolves presets against today and passes custom ranges through", () => {
+    expect(resolveRange({ preset: "7d" }, "2026-10-13")).toEqual({
+      from: "2026-10-07",
+      to: "2026-10-13",
+    });
+    expect(
+      resolveRange(
+        { preset: "custom", from: "2026-09-01", to: "2026-09-05" },
+        "2026-10-13",
+      ),
+    ).toEqual({ from: "2026-09-01", to: "2026-09-05" });
+  });
+});
+
+describe("rangeCoverageGaps", () => {
+  const coverage = (
+    firstDay: string | null,
+    lastDay: string | null,
+  ): Ipc.StoredCoverage => ({
+    provider: "zai",
+    source: "account",
+    lastFetchedAt: null,
+    firstDay,
+    lastDay,
+    backfillCursor: null,
+    headlineTokens: null,
+    headlineRequests: null,
+    windowDays: null,
+    windowPromptTokens: null,
+    windowCachedTokens: null,
+    windowHitRate: null,
+  });
+
+  it("names the sides of the requested range storage cannot fill", () => {
+    expect(
+      rangeCoverageGaps({
+        from: "2026-10-01",
+        to: "2026-10-31",
+        coverage: coverage("2026-10-08", "2026-10-20"),
+      }),
+    ).toEqual({ empty: false, missingBefore: true, missingAfter: true });
+    expect(
+      rangeCoverageGaps({
+        from: "2026-10-10",
+        to: "2026-10-15",
+        coverage: coverage("2026-10-08", "2026-10-20"),
+      }),
+    ).toEqual({ empty: false, missingBefore: false, missingAfter: false });
+  });
+
+  it("reports an unstored lens as empty, not as a gap on both sides", () => {
+    expect(
+      rangeCoverageGaps({
+        from: "2026-10-01",
+        to: "2026-10-31",
+        coverage: coverage(null, null),
+      }),
+    ).toEqual({ empty: true, missingBefore: false, missingAfter: false });
   });
 });
 

@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 
 import * as Ipc from "~/lib/ipc";
 import { loadPriceList } from "~/lib/pricing";
+import type { StatsRangeSelection } from "~/lib/stats-analytics";
 import { DEFAULT_ROUTE, type Route } from "~/lib/navigation";
 
 /**
@@ -120,6 +121,54 @@ export function localUsageForAtom(kind: Ipc.ProviderKind) {
   return atom;
 }
 
+const storedStatsByRange = new Map<
+  string,
+  ReturnType<typeof makeStoredStatsAtom>
+>();
+
+function makeStoredStatsAtom(
+  kind: Ipc.ProviderKind,
+  source: Ipc.StatsSource,
+  from: string,
+  to: string,
+) {
+  return Atom.setIdleTTL(Infinity)(
+    runtime.atom(() => Ipc.getStoredStats(kind, source, from, to)),
+  );
+}
+
+/**
+ * Bumped every time the stored history is deleted, invalidating every
+ * retained report at once: panels key their atoms by epoch, so the next
+ * render asks the (now empty) store again instead of serving the deleted
+ * history from session memory.
+ */
+export const storedStatsEpochAtom = Atom.make(0);
+
+/**
+ * The session-retained stored-history report for one provider, lens and range.
+ *
+ * Keyed by the whole question — provider, lens, both day bounds and the
+ * deletion epoch — because a different range (or a cleared store) is a
+ * different answer, and returning to a range already asked renders instantly
+ * while a refresh runs underneath.
+ */
+export function storedStatsForAtom(
+  kind: Ipc.ProviderKind,
+  source: Ipc.StatsSource,
+  from: string,
+  to: string,
+  epoch: number,
+) {
+  const key = `${kind}:${source}:${from}:${to}:${epoch}`;
+  let atom = storedStatsByRange.get(key);
+  if (atom === undefined) {
+    atom = makeStoredStatsAtom(kind, source, from, to);
+    storedStatsByRange.set(key, atom);
+  }
+  return atom;
+}
+
 /**
  * The scheduled kickoff state for every connected plan, retained for the
  * session.
@@ -183,6 +232,17 @@ export const priceListAtom = Atom.setIdleTTL(Infinity)(
  * answering it should not require knowing which provider runs first.
  */
 export const statsTabAtom = Atom.make("all");
+
+/**
+ * Which stored-history range the Stats panels are showing.
+ *
+ * One selection for the whole screen: the range is a question about the
+ * user's history, not about one provider, so switching plans keeps the same
+ * span instead of re-asking per tab. Presets resolve against the day they
+ * are read on; a custom selection carries its own day keys.
+ */
+export const statsRangeAtom =
+  Atom.make<StatsRangeSelection>({ preset: "30d" });
 
 /** The Codex account's plan tier. */
 export const planAtom = runtime.atom(Ipc.getPlan("codex"));

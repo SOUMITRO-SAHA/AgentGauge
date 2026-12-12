@@ -24,6 +24,7 @@ use modules::settings::SettingsStore;
 use modules::widget::process_widget_refresh;
 use modules::widget::SnapshotStore;
 use shared::database::Database;
+use shared::stats_store::StatsStore;
 
 /// Surfaces for the integration tests in `tests/`.
 ///
@@ -178,6 +179,49 @@ pub fn run() {
             let settings = SettingsStore::new(Arc::clone(&database))
                 .with_legacy(data_dir.clone().map(|dir| dir.join("settings.json")));
             let volume_access = VolumeAccessStore::new(Arc::clone(&database));
+            let stats = Arc::new(StatsStore::new(Arc::clone(&database)));
+
+            // Stored history stays current without the Stats screen asking:
+            // one read-only refresh round an hour, in this process only
+            // while no external service owns the polling.
+            if !modules::background::agent::external_service_available() {
+                let stats_tick = Arc::clone(&stats);
+                let registry_tick = Arc::clone(&registry);
+                let spawned = std::thread::Builder::new()
+                    .name("agentgauge-stats-refresh".to_string())
+                    .spawn(move || loop {
+                        if gui_ticker_may_tick_now(is_service_running()) {
+                            let now = crate::shared::clock::Clock::now_ms(
+                                &crate::shared::clock::SystemClock,
+                            );
+                            let ticked =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    modules::stats_refresh::tick(
+                                        &stats_tick,
+                                        &registry_tick.kinds(),
+                                        now,
+                                        |kind| registry_tick.account_usage(kind),
+                                        |kind, from_ms, to_ms| {
+                                            registry_tick
+                                                .account_usage_between(kind, from_ms, to_ms)
+                                        },
+                                        |kind| registry_tick.local_usage(kind).ok().flatten(),
+                                    );
+                                }));
+                            if ticked.is_err() {
+                                log::warn!(
+                                    "stats refresh tick panicked; continuing on the next round"
+                                );
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(
+                            modules::stats_refresh::REFRESH_INTERVAL_SECS,
+                        ));
+                    });
+                if let Err(error) = spawned {
+                    log::warn!("stats refresh thread could not start: {error}");
+                }
+            }
 
             // The automation runner owns its persisted per-sub choices: the
             // same durability rule as preferences, and the same fallback.
@@ -254,6 +298,7 @@ pub fn run() {
                 widget_snapshots,
                 settings,
                 volume_access,
+                stats,
                 kickoff: kickoff_shared,
                 app_version: app.package_info().version.to_string(),
             }));
@@ -375,34 +420,35 @@ fn run_background_service() -> i32 {
     {
         let registry = Arc::new(ProviderRegistry::new());
         let kickoff = KickoffStore::from_env().map(Arc::new);
-        let automation = background_database_dir()
-            .and_then(|dir| {
-                Database::open(&dir.join("agentgauge.db"))
-                    .ok()
-                    .map(|db| (dir, db))
-            })
-            .map(|(dir, db)| {
-                let mut runner = AutomationRunner::new(Arc::clone(&registry)).with_store(
-                    AutomationStore::new(Arc::new(db))
-                        .with_legacy(Some(dir.join("automation.json"))),
-                );
-                if let Some(schedule) = kickoff.clone() {
-                    runner = runner.with_on_reading(Arc::new(move |kind, resets_at| {
-                        if let Some(secs) = resets_at {
-                            let now = crate::shared::clock::Clock::now_ms(
-                                &crate::shared::clock::SystemClock,
-                            );
-                            let _ = schedule.update(kind, |mut sub| {
-                                sub.apply_reset(secs, now);
-                                sub
-                            });
-                        }
-                    }));
-                }
-                runner
-            });
+        let database = background_database_dir().and_then(|dir| {
+            Database::open(&dir.join("agentgauge.db"))
+                .ok()
+                .map(|db| (dir, Arc::new(db)))
+        });
+        let automation = database.clone().map(|(dir, db)| {
+            let mut runner = AutomationRunner::new(Arc::clone(&registry)).with_store(
+                AutomationStore::new(db).with_legacy(Some(dir.join("automation.json"))),
+            );
+            if let Some(schedule) = kickoff.clone() {
+                runner = runner.with_on_reading(Arc::new(move |kind, resets_at| {
+                    if let Some(secs) = resets_at {
+                        let now =
+                            crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
+                        let _ = schedule.update(kind, |mut sub| {
+                            sub.apply_reset(secs, now);
+                            sub
+                        });
+                    }
+                }));
+            }
+            runner
+        });
+        let stats = database
+            .as_ref()
+            .map(|(_, db)| StatsStore::new(Arc::clone(db)));
         let mut widget_backoff = false;
         let mut next_tick = std::time::Instant::now();
+        let mut next_stats_tick = std::time::Instant::now();
         loop {
             if !widget_backoff {
                 let code = process_widget_refresh(&registry);
@@ -430,6 +476,33 @@ fn run_background_service() -> i32 {
                     }
                 }
                 next_tick = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            }
+            // After automation and kickoff: a stats round is seconds of
+            // provider reads, and rollover polling must never wait behind it.
+            if let Some(stats) = &stats {
+                if std::time::Instant::now() >= next_stats_tick {
+                    let now =
+                        crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock);
+                    let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        modules::stats_refresh::tick(
+                            stats,
+                            &registry.kinds(),
+                            now,
+                            |kind| registry.account_usage(kind),
+                            |kind, from_ms, to_ms| {
+                                registry.account_usage_between(kind, from_ms, to_ms)
+                            },
+                            |kind| registry.local_usage(kind).ok().flatten(),
+                        );
+                    }));
+                    if ticked.is_err() {
+                        log::warn!("stats refresh tick panicked; continuing on the next round");
+                    }
+                    next_stats_tick = std::time::Instant::now()
+                        + std::time::Duration::from_secs(
+                            modules::stats_refresh::REFRESH_INTERVAL_SECS,
+                        );
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(400));
         }

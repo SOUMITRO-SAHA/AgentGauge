@@ -97,6 +97,95 @@ describe("SystemWidgetStatus", () => {
   });
 });
 
+describe("StoredStats", () => {
+  const report = {
+    provider: "zai",
+    source: "account",
+    from: "2026-10-01",
+    to: "2026-10-31",
+    totals: {
+      tokens: 350,
+      requests: null,
+      sessions: null,
+      peakDailyTokens: 250,
+      promptTokens: null,
+      cachedTokens: null,
+    },
+    days: [
+      {
+        day: "2026-10-12",
+        tokens: 100,
+        requests: null,
+        promptTokens: 80,
+        cachedTokens: 30,
+        outputTokens: null,
+        sessions: null,
+      },
+    ],
+    modelDays: [{ day: "2026-10-12", modelId: "glm-5", tokens: 60, requests: null }],
+    models: [{ modelId: "glm-5", tokens: 60, requests: null }],
+    coverage: {
+      provider: "zai",
+      source: "account",
+      lastFetchedAt: 1791792000000,
+      firstDay: "2026-10-12",
+      lastDay: "2026-10-12",
+      backfillCursor: null,
+      headlineTokens: 9000,
+      headlineRequests: 42,
+      windowDays: 30,
+      windowPromptTokens: 1000,
+      windowCachedTokens: 400,
+      windowHitRate: 0.4,
+    },
+  };
+
+  it("decodes a stored-stats response with nulls kept as nulls", () => {
+    const decoded = Schema.decodeUnknownSync(Ipc.AppResponse)({
+      type: "storedStats",
+      report,
+    });
+    expect(decoded.type).toBe("storedStats");
+    if (decoded.type === "storedStats") {
+      expect(decoded.report.days[0]?.promptTokens).toBe(80);
+      expect(decoded.report.days[0]?.sessions).toBeNull();
+      expect(decoded.report.totals.requests).toBeNull();
+      expect(decoded.report.coverage.backfillCursor).toBeNull();
+    }
+  });
+
+  it("decodes the clear request and its cleared response", () => {
+    const request = Schema.decodeUnknownSync(Ipc.AppRequest)({
+      type: "clearStoredStats",
+    });
+    expect(request.type).toBe("clearStoredStats");
+    const response = Schema.decodeUnknownSync(Ipc.AppResponse)({
+      type: "storedStatsCleared",
+    });
+    expect(response.type).toBe("storedStatsCleared");
+  });
+
+  it("decodes a readStoredStats request and rejects an unknown lens", () => {
+    const decoded = Schema.decodeUnknownSync(Ipc.AppRequest)({
+      type: "readStoredStats",
+      provider: "zai",
+      source: "local",
+      from: "2026-10-01",
+      to: "2026-10-31",
+    });
+    expect(decoded.type).toBe("readStoredStats");
+    expect(() =>
+      Schema.decodeUnknownSync(Ipc.AppRequest)({
+        type: "readStoredStats",
+        provider: "zai",
+        source: "rollouts",
+        from: "2026-10-01",
+        to: "2026-10-31",
+      }),
+    ).toThrow();
+  });
+});
+
 describe("CliToolStatus", () => {
   it("decodes Codex and OpenCode detection without implying provider support", () => {
     const statuses = [
