@@ -277,11 +277,18 @@ export class AppStore {
     return this.state.usage.map((snapshot) => providerLine(snapshot));
   }
 
-  /** Starts the idle auto-refresh (usage only; the poller owns the rest). */
+  /** Starts the idle auto-refresh and the display clock. */
   startAutoRefresh(intervalMs = 30_000): void {
     if (this.refreshTimer) return;
     this.refreshTimer = setInterval(() => {
-      void this.refreshUsage();
+      if (this.state.status === "connected") {
+        void this.refreshUsage();
+      } else {
+        // Offline and loading states still tick: the screen must not go
+        // silent, or a terminal harness (and a human) cannot tell a live
+        // app from a frozen one.
+        this.publish();
+      }
     }, intervalMs);
   }
 

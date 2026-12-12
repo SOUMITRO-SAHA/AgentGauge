@@ -102,28 +102,49 @@ fn common_env_std(command: &mut Command, sandbox_dir: &PathBuf, endpoint: &str) 
     command.env("AGENTGAUGE_IPC_IDLE_SECS", "60");
 }
 
-/// Collects a PTY's output until `wanted` appears or the deadline passes.
+/// Collects PTY output on its own thread: reads block, so deadlines can
+/// only be enforced by a thread that keeps draining while the test polls.
+fn spawn_frame_collector(reader: Box<dyn Read + Send>) -> std::sync::Arc<std::sync::Mutex<String>> {
+    let buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let shared = std::sync::Arc::clone(&buffer);
+    std::thread::Builder::new()
+        .name("pty-frame-collector".to_string())
+        .spawn(move || {
+            let mut reader = reader;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => std::thread::sleep(Duration::from_millis(20)),
+                    Ok(n) => shared
+                        .lock()
+                        .expect("frame collector lock")
+                        .push_str(&String::from_utf8_lossy(&chunk[..n])),
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        })
+        .expect("spawn the frame collector");
+    buffer
+}
+
+/// Waits until `wanted` all appear in the collected output, or the deadline
+/// passes; returns everything seen so far either way.
 fn wait_for_frame(
-    reader: &mut Box<dyn Read + Send>,
+    buffer: &std::sync::Arc<std::sync::Mutex<String>>,
     wanted: &[&str],
     deadline: Duration,
 ) -> String {
     let started = Instant::now();
-    let mut collected = String::new();
-    let mut buffer = [0u8; 8192];
-    while started.elapsed() < deadline {
-        match reader.read(&mut buffer) {
-            Ok(0) => std::thread::sleep(Duration::from_millis(20)),
-            Ok(n) => {
-                collected.push_str(&String::from_utf8_lossy(&buffer[..n]));
-                if wanted.iter().all(|needle| collected.contains(needle)) {
-                    return collected;
-                }
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+    loop {
+        let snapshot = buffer.lock().expect("frame collector lock").clone();
+        if wanted.iter().all(|needle| snapshot.contains(needle)) {
+            return snapshot;
         }
+        if started.elapsed() >= deadline {
+            return snapshot;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    collected
 }
 
 /// Sends the host's Shutdown envelope over the raw endpoint and waits briefly.
@@ -183,12 +204,13 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
         .slave
         .spawn_command(command)
         .expect("spawn the terminal binary");
-    let mut reader = pair.master.try_clone_reader().expect("clone reader");
+    let reader = pair.master.try_clone_reader().expect("clone reader");
+    let frames = spawn_frame_collector(reader);
     let mut writer = pair.master.take_writer().expect("take writer");
 
     // The chrome appears as soon as the renderer starts, before any read.
     let frame = wait_for_frame(
-        &mut reader,
+        &frames,
         &["AgentGauge", "Usage", "Stats"],
         Duration::from_secs(45),
     );
@@ -203,23 +225,19 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
     );
 
     // The footer's key hints render.
-    let hints = wait_for_frame(&mut reader, &["Ctrl+P", "refresh"], Duration::from_secs(10));
+    let hints = wait_for_frame(&frames, &["Ctrl+P", "refresh"], Duration::from_secs(10));
     assert!(hints.contains("Ctrl+P"), "the footer hints are missing");
 
     // Route switching by number: press 4 (Automation), then 5 (Settings).
     let _ = writer.write_all(b"4");
-    let automation = wait_for_frame(
-        &mut reader,
-        &["Automation", "rollover"],
-        Duration::from_secs(30),
-    );
+    let automation = wait_for_frame(&frames, &["rollover"], Duration::from_secs(30));
     assert!(
         automation.to_lowercase().contains("rollover monitor"),
         "the automation screen did not render: {}",
         &automation[..automation.len().min(2000)]
     );
     let _ = writer.write_all(b"5");
-    let settings = wait_for_frame(&mut reader, &["AgentGauge 0."], Duration::from_secs(15));
+    let settings = wait_for_frame(&frames, &["AgentGauge 0."], Duration::from_secs(15));
     assert!(
         settings.contains("AgentGauge 0."),
         "the settings screen did not render"
@@ -235,15 +253,14 @@ fn the_terminal_app_renders_navigates_and_restores_the_terminal() {
         })
         .expect("resize");
     let _ = writer.write_all(b"1");
-    let _ = wait_for_frame(&mut reader, &["Usage"], Duration::from_secs(15));
+    let _ = wait_for_frame(&frames, &["Usage"], Duration::from_secs(15));
 
     // Quit: the app must exit 0 and hand the terminal back.
     let _ = writer.write_all(b"q");
     let status = child.wait().expect("wait for the terminal binary");
     assert!(status.success(), "the terminal app exited with {status}");
 
-    let _ = reader.read(&mut [0u8; 65536]);
-    let tail = wait_for_frame(&mut reader, &[], Duration::from_millis(500));
+    let tail = wait_for_frame(&frames, &[], Duration::from_secs(2));
     let everything = format!("{frame}{hints}{automation}{settings}{tail}");
     assert!(
         terminal_restored(&everything),

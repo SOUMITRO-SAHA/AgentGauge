@@ -167,6 +167,13 @@ documented above, and nothing in a read path spends quota.
 | `AGENTGAUGE_IPC_DEV` | Talk to a development (debug) backend; also enables the data-dir sandbox. |
 | `AGENTGAUGE_DATA_DIR` | Development-only store sandbox, honoured alongside `AGENTGAUGE_IPC_DEV`. |
 | `AGENTGAUGE_IPC_IDLE_SECS` | Host idle lifetime with no clients (default 900; `0` = stay up). |
+| `AGENTGAUGE_CLI_TRACE` | `1` traces every transport step (connect, handshake, call, line) to stderr with millisecond stamps. |
+| `AGENTGAUGE_TUI_BIN` | PTY-suite override for the compiled terminal binary's path. |
+
+Two more diagnostics live in the tree: `app/src-tauri/examples/raw-probe.rs`
+speaks one NDJSON call over the endpoint by hand (host-side vs client-side
+bisection), and `cli/scripts/bun-pipe-probe.ts` does the same from Bun's
+`node:net` (transport bisection).
 
 ## Development
 
