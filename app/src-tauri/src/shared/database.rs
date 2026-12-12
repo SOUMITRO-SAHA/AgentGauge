@@ -119,7 +119,13 @@ const STATS_COVERAGE_SQL: &str = "CREATE TABLE IF NOT EXISTS stats_coverage (
      window_cached_tokens INTEGER,
      window_hit_rate      REAL,
      PRIMARY KEY (provider, source),
-     CHECK (source IN ('account', 'local'))
+     CHECK (source IN ('account', 'local')),
+     CHECK (headline_tokens IS NULL OR headline_tokens >= 0),
+     CHECK (headline_requests IS NULL OR headline_requests >= 0),
+     CHECK (window_days IS NULL OR window_days >= 0),
+     CHECK (window_prompt_tokens IS NULL OR window_prompt_tokens >= 0),
+     CHECK (window_cached_tokens IS NULL OR window_cached_tokens >= 0),
+     CHECK (window_hit_rate IS NULL OR window_hit_rate >= 0)
  ) STRICT;";
 
 /// "Every day of this one model", which the primary key cannot serve because
@@ -130,6 +136,11 @@ const STATS_MODEL_DAY_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS stats_model_
 /// Ordered schema steps. Each step's SQL must be idempotent (a crash mid-step
 /// leaves the file at the previous version and the step reruns on the next
 /// open) and must not reorder or drop earlier steps' tables.
+///
+/// One version number per step, never shared: the stamp is written inside
+/// the step's own transaction, so two steps sharing a version would strand
+/// the file at that version with the later steps never applied if the
+/// process died between them.
 const MIGRATIONS: &[(i32, &str)] = &[
     (
         1,
@@ -139,10 +150,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
          ) STRICT;",
     ),
     (2, STATS_DAY_SQL),
-    (2, STATS_MODEL_DAY_SQL),
-    (2, STATS_SESSION_DAY_SQL),
-    (2, STATS_COVERAGE_SQL),
-    (2, STATS_MODEL_DAY_INDEX_SQL),
+    (3, STATS_MODEL_DAY_SQL),
+    (4, STATS_SESSION_DAY_SQL),
+    (5, STATS_COVERAGE_SQL),
+    (6, STATS_MODEL_DAY_INDEX_SQL),
 ];
 
 /// Reads and writes the app's durable documents.
@@ -399,6 +410,45 @@ mod tests {
         }
         let reopened = Database::open(&path).expect("reopens");
         assert_eq!(reopened.read_doc("k").expect("reads"), Some("v".into()));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_database_stranded_mid_upgrade_heals_on_open() {
+        // The interrupted-upgrade shape: stamped at the first stats step with
+        // only its table applied. Reopening must apply every later step
+        // instead of trusting the stamp and leaving the rest missing.
+        let path = temp_db("stranded");
+        {
+            let conn = Connection::open(&path).expect("opens raw");
+            conn.execute_batch(&format!(
+                "BEGIN; {STATS_DAY_SQL} PRAGMA user_version = 2; COMMIT;"
+            ))
+            .expect("seeds the stranded file");
+        }
+        let db = Database::open(&path).expect("opens and heals");
+        let conn = db.conn();
+        for object in [
+            "stats_day",
+            "stats_model_day",
+            "stats_session_day",
+            "stats_coverage",
+            "stats_model_day_by_model",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
+                    [object],
+                    |row| row.get(0),
+                )
+                .expect("looks up the object");
+            assert_eq!(found, 1, "{object} must exist after healing");
+        }
+        let stamped: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("reads the stamp");
+        assert_eq!(stamped, MIGRATIONS.last().expect("steps").0);
+        drop(conn);
         cleanup(&path);
     }
 
