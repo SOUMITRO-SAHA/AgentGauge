@@ -33,11 +33,11 @@ bare `wdio` or a bare `cargo build` — the script owns the build constraint.
 | `bun run test:preflight` | Validates the host environment (tools, MSVC, WebView2, UIA, disk). Writes `.temp/testing/preflight.json`; non-zero exit on required failures. |
 | `bun run test:unit` | Frontend unit + component tests (Vitest). |
 | `bun run test:integration` | Rust tests: `cargo test --features testkit` from `src-tauri` (pinned toolchain resolves from that directory). |
-| `bun run test:native` | Full native e2e suite (`bun run e2e`). Builds first. |
-| `bun run test:smoke` | Fast e2e subset: harness self-test + navigation + dashboard. |
-| `bun run test:visual` | Visual-regression specs against per-OS baselines. |
-| `bun run test:coverage` | Frontend coverage (V8) + Rust coverage (llvm-cov when available). |
-| `bun run test:report` | Aggregates the last run's results into `.temp/testing/report.*` (JSON, JUnit XML, HTML, Markdown). |
+| `bun run test:native` | Full native e2e suite via the chunked per-file runner (`scripts/testing/e2e-chunked.ts`). Builds once, runs the ordered spec list in `e2e/specs-list.ts`. |
+| `bun run test:smoke` | Fast e2e subset via `--suite smoke`: harness self-test + navigation + dashboard in one ordered worker. |
+| `bun run test:visual` | Visual-regression runner (`scripts/testing/visual.ts`): captures candidates and compares against per-OS baselines (pass `--update-baseline` to refresh). |
+| `bun run test:coverage` | Frontend coverage (V8, written under `.temp/testing/coverage/`) + Rust coverage (`cargo llvm-cov --json --summary-only` when available). |
+| `bun run test:report` | Aggregates the last run's results into `.temp/testing/report.*` (JSON, HTML, Markdown). Supports `--profile quick` or `--profile windows`. |
 | `bun run test:all` | Preflight → unit → integration → native e2e → report. |
 | `bun run test:windows` | The full Windows gate: preflight, unit, integration, native e2e, Windows-native (tray + Task Scheduler), installers, visual, release-check, report. Two consecutive green runs satisfy the Windows completion gate. |
 
