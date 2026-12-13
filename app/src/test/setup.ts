@@ -8,8 +8,10 @@
 import { configure } from "@testing-library/dom";
 import { vi } from "vitest";
 
+import { parsePositiveTimeout } from "./timeout";
+
 configure({
-  asyncUtilTimeout: Number(process.env.AGENTGAUGE_TEST_ASYNC_TIMEOUT_MS ?? 15_000),
+  asyncUtilTimeout: parsePositiveTimeout(process.env.AGENTGAUGE_TEST_ASYNC_TIMEOUT_MS, 15_000),
 });
 
 vi.mock("@tauri-apps/api/core", () => ({
