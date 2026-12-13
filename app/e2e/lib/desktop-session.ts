@@ -19,15 +19,17 @@
  * session never reads or writes the user's real profile.
  */
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { remote, type Browser } from "webdriverio";
 
+const execFileAsync = promisify(execFile);
 const appDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const repoRoot = path.dirname(appDir);
 
@@ -57,6 +59,11 @@ const QUOTA_GUARDED_TYPES = new Set([
   "setKickoffModel",
   "setKickoffEffort",
 ]);
+
+/** Whether a `dispatch` request type can spend provider quota or arm automation. */
+export function isQuotaGuardedRequest(type: string): boolean {
+  return QUOTA_GUARDED_TYPES.has(type);
+}
 
 export interface DesktopLaunchOptions {
   /** Compiled binary to run. Defaults to the e2e debug binary. */
@@ -102,7 +109,7 @@ export interface TreeNode {
 }
 
 export interface AppLog {
-  readonly stream: "stdout" | "stderr";
+  readonly stream: "stdout" | "stderr" | "combined";
   readonly line: string;
 }
 
@@ -113,28 +120,84 @@ export interface SessionState {
   readonly dataDir: string;
   readonly startedAt: string;
   readonly attached: boolean;
+  readonly allowQuotaWrites?: boolean;
+  readonly processLogPath?: string;
 }
 
-/** Resolves `testid:x` and `text:x` shorthand onto concrete selectors. */
+function xpathLiteral(value: string): string {
+  if (!value.includes('"')) return `"${value}"`;
+  if (!value.includes("'")) return `'${value}'`;
+  const parts = value.split('"').map((part) => `"${part}"`);
+  return `concat(${parts.join(', \'"\', ')})`;
+}
+
+/** Resolves `testid:x` and `text:x` shorthand onto concrete CSS or XPath selectors. */
 export function resolveSelector(selector: string): string {
   if (selector.startsWith("testid:")) {
     return `[data-testid="${selector.slice("testid:".length)}"]`;
   }
   if (selector.startsWith("text:")) {
-    const needle = selector.slice("text:".length).replace(/"/g, '\\"');
-    return `//*[@data-testid and contains(., "${needle}")]`;
+    const literal = xpathLiteral(selector.slice("text:".length));
+    return `//*[@data-testid and contains(., ${literal})]`;
   }
   return selector;
 }
 
-type RemoteOptions = Parameters<typeof remote>[0];
+/** Whether a resolved selector uses XPath syntax rather than CSS. */
+export function isXPathSelector(selector: string): boolean {
+  const trimmed = selector.trim();
+  return (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("(")
+  );
+}
 
 /**
- * The capabilities shape the embedded driver accepts.
- *
- * The `"tauri:options"` key is Tauri-specific and absent from the generic
- * WebDriver types; the wdio config uses the same shape unchecked.
+ * Splits key-chord syntax like `"Control+1"` into WebDriverIO's chord array.
+ * Single keys (e.g. `"Escape"`, `"+"`) pass through untouched.
  */
+export function formatShortcutKeys(shortcut: string): string | string[] {
+  if (shortcut.length > 1 && shortcut.includes("+")) {
+    const parts = shortcut.split("+").filter((part) => part.length > 0);
+    if (parts.length > 1) return parts;
+  }
+  return shortcut;
+}
+
+/** Terminates a process (and its descendants on Windows) across platforms. */
+export async function killProcessTree(pid: number | null | undefined): Promise<void> {
+  if (!pid || pid <= 0) return;
+  if (process.platform === "win32") {
+    await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      windowsHide: true,
+      timeout: 15_000,
+    }).catch(() => undefined);
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      return;
+    }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      return;
+    }
+  }
+}
+
+type RemoteOptions = Parameters<typeof remote>[0];
+
 function wryCapabilities(binaryPath: string): RemoteOptions["capabilities"] {
   return {
     browserName: "wry",
@@ -169,6 +232,19 @@ async function driverStatusReady(port: number): Promise<boolean> {
   }
 }
 
+function readProcessLogTail(logPath: string | undefined, maxLines = LOG_BUFFER_LINES): AppLog[] {
+  if (!logPath || !fs.existsSync(logPath)) return [];
+  try {
+    const lines = fs
+      .readFileSync(logPath, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.length > 0);
+    return lines.slice(-maxLines).map((line) => ({ stream: "combined", line }));
+  } catch {
+    return [];
+  }
+}
+
 export class DesktopSession {
   private constructor(
     private readonly browser: Browser,
@@ -177,10 +253,11 @@ export class DesktopSession {
       Pick<DesktopLaunchOptions, "binaryPath" | "port" | "allowQuotaWrites">
     > & {
       dataDir: string;
+      readonly processLogPath: string;
       readonly extraEnv: Readonly<Record<string, string>>;
       readonly args: readonly string[];
+      readonly pid: number | null;
     },
-    private readonly logs: AppLog[] = [],
     private readonly attached: boolean = false,
   ) {}
 
@@ -199,100 +276,114 @@ export class DesktopSession {
       );
     }
 
+    const previousDataDir = options.reuseDataDir ? loadSessionState()?.dataDir : undefined;
     const dataDir =
       options.dataDir ??
-      path.join(DEFAULT_DESKTOP_ROOT, `run-${Date.now()}`);
+      (previousDataDir && fs.existsSync(previousDataDir)
+        ? previousDataDir
+        : path.join(DEFAULT_DESKTOP_ROOT, `run-${Date.now()}`));
     fs.mkdirSync(dataDir, { recursive: true });
+    const processLogPath = path.join(dataDir, "process.log");
+    const logFd = fs.openSync(processLogPath, "a");
 
     const extraEnv = {
       ...(options.env ?? {}),
       AGENTGAUGE_DATA_DIR: dataDir,
     };
     const args = options.args ?? [];
-    const child = spawn(binaryPath, args, {
-      env: {
-        ...process.env,
-        ...extraEnv,
-        TAURI_WEBDRIVER_PORT: String(port),
-        WDIO_EMBEDDED_SERVER: "true",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-
-    const logs: AppLog[] = [];
-    for (const stream of ["stdout", "stderr"] as const) {
-      child[stream]?.setEncoding("utf8");
-      child[stream]?.on("data", (chunk: string) => {
-        for (const line of chunk.split(/\r?\n/)) {
-          if (line.length === 0) continue;
-          logs.push({ stream, line });
-          if (logs.length > LOG_BUFFER_LINES) logs.shift();
-        }
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(binaryPath, args, {
+        env: {
+          ...process.env,
+          ...extraEnv,
+          TAURI_WEBDRIVER_PORT: String(port),
+          WDIO_EMBEDDED_SERVER: "true",
+        },
+        // Redirecting to a file descriptor survives CLI detachment so attached
+        // invocations can still read process logs and Unix children never hit EPIPE.
+        stdio: ["ignore", logFd, logFd],
+        detached: true,
+        windowsHide: true,
       });
+      child.unref();
+    } finally {
+      fs.closeSync(logFd);
     }
 
     const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     const deadline = Date.now() + startTimeoutMs;
     let spawnFailure: Error | null = null;
     child.once("exit", (code) => {
+      const tail = readProcessLogTail(processLogPath, 5)
+        .map((entry) => entry.line)
+        .join(" | ");
       spawnFailure = new Error(
-        `the app exited before its WebDriver server became ready (code ${code}); stderr tail: ${logs
-          .filter((entry) => entry.stream === "stderr")
-          .slice(-5)
-          .map((entry) => entry.line)
-          .join(" | ")}`,
+        `the app exited before its WebDriver server became ready (code ${code}); log tail: ${tail}`,
       );
     });
 
-    while (Date.now() < deadline) {
-      if (spawnFailure) throw spawnFailure;
-      if (await driverStatusReady(port)) break;
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-    if (!(await driverStatusReady(port))) {
-      child.kill();
-      throw new Error(
-        `the embedded WebDriver server never became ready on port ${port} within ${startTimeoutMs}ms`,
-      );
-    }
-    if (process.platform === "win32") {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
+    try {
+      while (Date.now() < deadline) {
+        if (spawnFailure) throw spawnFailure;
+        if (await driverStatusReady(port)) break;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      if (!(await driverStatusReady(port))) {
+        throw new Error(
+          `the embedded WebDriver server never became ready on port ${port} within ${startTimeoutMs}ms`,
+        );
+      }
+      if (process.platform === "win32") {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
 
-    const browser = await remote({
-      hostname: "127.0.0.1",
-      port,
-      capabilities: wryCapabilities(binaryPath),
-      connectionRetryTimeout: 30_000,
-      connectionRetryCount: 5,
-    });
-
-    const session = new DesktopSession(
-      browser,
-      child,
-      {
-        binaryPath,
+      const browser = await remote({
+        hostname: "127.0.0.1",
         port,
-        dataDir,
-        allowQuotaWrites: options.allowQuotaWrites === true,
-        extraEnv,
-        args,
-      },
-      logs,
-    );
-    await session.waitReady();
-    return session;
+        capabilities: wryCapabilities(binaryPath),
+        connectionRetryTimeout: 30_000,
+        connectionRetryCount: 5,
+      });
+
+      const session = new DesktopSession(
+        browser,
+        child,
+        {
+          binaryPath,
+          port,
+          dataDir,
+          processLogPath,
+          allowQuotaWrites: options.allowQuotaWrites === true,
+          extraEnv,
+          args,
+          pid: child.pid ?? null,
+        },
+      );
+      await session.waitReady();
+      return session;
+    } catch (error) {
+      await killProcessTree(child.pid);
+      throw error;
+    }
   }
 
   /** Attaches to an already-running embedded server on a port. */
   static async attach(
     port: number,
-    options: { binaryPath?: string; dataDir?: string; allowQuotaWrites?: boolean } = {},
+    options: {
+      binaryPath?: string;
+      dataDir?: string;
+      allowQuotaWrites?: boolean;
+      pid?: number | null;
+      processLogPath?: string;
+    } = {},
   ): Promise<DesktopSession> {
     if (!(await driverStatusReady(port))) {
       throw new Error(`no ready embedded WebDriver server on port ${port}`);
     }
+    const dataDir = options.dataDir ?? DEFAULT_DESKTOP_ROOT;
+    const processLogPath = options.processLogPath ?? path.join(dataDir, "process.log");
     const browser = await remote({
       hostname: "127.0.0.1",
       port,
@@ -306,21 +397,18 @@ export class DesktopSession {
       {
         binaryPath: options.binaryPath ?? "attached",
         port,
-        dataDir: options.dataDir ?? DEFAULT_DESKTOP_ROOT,
+        dataDir,
+        processLogPath,
         allowQuotaWrites: options.allowQuotaWrites === true,
         extraEnv: {},
         args: [],
+        pid: options.pid ?? null,
       },
-      [],
       true,
     );
     await session.waitReady();
     return session;
   }
-
-  // ---------------------------------------------------------------------------
-  // Lifecycle
-  // ---------------------------------------------------------------------------
 
   /** Waits until the app renders its shell or onboarding surface. */
   async waitReady(timeoutMs = READY_TIMEOUT_MS): Promise<void> {
@@ -350,12 +438,14 @@ export class DesktopSession {
 
   state(): SessionState {
     return {
-      pid: this.child?.pid ?? null,
+      pid: this.child?.pid ?? this.options.pid,
       binaryPath: this.options.binaryPath,
       port: this.options.port,
       dataDir: this.options.dataDir,
       startedAt: new Date().toISOString(),
       attached: this.attached,
+      allowQuotaWrites: this.options.allowQuotaWrites,
+      processLogPath: this.options.processLogPath,
     };
   }
 
@@ -370,36 +460,26 @@ export class DesktopSession {
     try {
       await this.browser.deleteSession();
     } catch {
-      // A dead server cannot confirm the delete; the process check below
-      // decides whether that matters.
+      return;
     }
   }
 
   /** Detaches and terminates the app process tree. */
   async close(): Promise<void> {
     await this.detach();
-    if (this.child && this.child.exitCode === null) {
-      if (process.platform === "win32") {
-        spawn("taskkill", ["/PID", String(this.child.pid), "/T", "/F"], {
-          windowsHide: true,
-          stdio: "ignore",
-        });
-      } else {
-        this.child.kill("SIGTERM");
-      }
-    }
+    const targetPid =
+      this.child && this.child.exitCode === null ? this.child.pid : this.options.pid;
+    await killProcessTree(targetPid);
   }
 
-  // ---------------------------------------------------------------------------
-  // Observation
-  // ---------------------------------------------------------------------------
-
   logTail(lines = 40): readonly string[] {
-    return this.logs.slice(-lines).map((entry) => `${entry.stream}: ${entry.line}`);
+    return readProcessLogTail(this.options.processLogPath, lines).map(
+      (entry) => `${entry.stream}: ${entry.line}`,
+    );
   }
 
   fullLogs(): readonly AppLog[] {
-    return [...this.logs];
+    return readProcessLogTail(this.options.processLogPath, LOG_BUFFER_LINES);
   }
 
   /** Reads the app's own rotated log files from the sandbox data dir. */
@@ -425,7 +505,7 @@ export class DesktopSession {
   }
 
   async elementScreenshot(selector: string, filePath?: string): Promise<Buffer> {
-    const element = await this.waitFor(resolveSelector(selector));
+    const element = await this.waitFor(selector);
     const target =
       filePath ?? path.join(DEFAULT_DESKTOP_ROOT, `element-${Date.now()}.png`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -449,7 +529,7 @@ export class DesktopSession {
    */
   async dispatch(request: Record<string, unknown>): Promise<Record<string, unknown>> {
     const type = String(request.type ?? "");
-    if (QUOTA_GUARDED_TYPES.has(type) && !this.options.allowQuotaWrites) {
+    if (isQuotaGuardedRequest(type) && !this.options.allowQuotaWrites) {
       throw new Error(
         `dispatch("${type}") can consume provider quota or arm background automation; refused. Re-launch the session with allowQuotaWrites to permit it deliberately.`,
       );
@@ -468,55 +548,64 @@ export class DesktopSession {
     }, request);
   }
 
-  // ---------------------------------------------------------------------------
-  // Discovery
-  // ---------------------------------------------------------------------------
-
   async query(selector: string): Promise<ElementInfo> {
     const resolved = resolveSelector(selector);
-    return this.browser.execute((css) => {
-      const element = document.querySelector(css);
-      if (!element) {
+    const useXPath = isXPathSelector(resolved);
+    return this.browser.execute(
+      (sel, xpath) => {
+        const element = xpath
+          ? (document.evaluate(
+              sel,
+              document,
+              null,
+              XPathResult.FIRST_ORDERED_NODE_TYPE,
+              null,
+            ).singleNodeValue as Element | null)
+          : document.querySelector(sel);
+        if (!element) {
+          return {
+            found: false,
+            tag: null,
+            testId: null,
+            role: null,
+            text: null,
+            displayed: false,
+            enabled: false,
+            rect: null,
+            attributes: {},
+          };
+        }
+        const html = element as HTMLElement;
+        const style = getComputedStyle(html);
+        const rect = html.getBoundingClientRect();
+        const attributes: Record<string, string> = {};
+        for (const attribute of Array.from(html.attributes)) {
+          attributes[attribute.name] = attribute.value;
+        }
         return {
-          found: false,
-          tag: null,
-          testId: null,
-          role: null,
-          text: null,
-          displayed: false,
-          enabled: false,
-          rect: null,
-          attributes: {},
+          found: true,
+          tag: html.tagName.toLowerCase(),
+          testId: html.getAttribute("data-testid"),
+          role: html.getAttribute("role") ?? html.getAttribute("aria-role"),
+          text: (html.textContent ?? "").trim().slice(0, 400),
+          displayed:
+            style.display !== "none" &&
+            style.visibility !== "hidden" &&
+            rect.width > 0 &&
+            rect.height > 0,
+          enabled: !html.hasAttribute("disabled") && style.pointerEvents !== "none",
+          rect: {
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+          attributes,
         };
-      }
-      const html = element as HTMLElement;
-      const style = getComputedStyle(html);
-      const rect = html.getBoundingClientRect();
-      const attributes: Record<string, string> = {};
-      for (const attribute of Array.from(html.attributes)) {
-        attributes[attribute.name] = attribute.value;
-      }
-      return {
-        found: true,
-        tag: html.tagName.toLowerCase(),
-        testId: html.getAttribute("data-testid"),
-        role: html.getAttribute("role") ?? html.getAttribute("aria-role"),
-        text: (html.textContent ?? "").trim().slice(0, 400),
-        displayed:
-          style.display !== "none" &&
-          style.visibility !== "hidden" &&
-          rect.width > 0 &&
-          rect.height > 0,
-        enabled: !html.hasAttribute("disabled") && style.pointerEvents !== "none",
-        rect: {
-          x: Math.round(rect.x),
-          y: Math.round(rect.y),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        },
-        attributes,
-      };
-    }, resolved);
+      },
+      resolved,
+      useXPath,
+    );
   }
 
   async queryAll(
@@ -524,9 +613,26 @@ export class DesktopSession {
     limit = 100,
   ): Promise<readonly ElementInfo[]> {
     const resolved = resolveSelector(selector);
+    const useXPath = isXPathSelector(resolved);
     return this.browser.execute(
-      (css, max) => {
-        const elements = Array.from(document.querySelectorAll(css)).slice(0, max);
+      (sel, xpath, max) => {
+        const elements: Element[] = [];
+        if (xpath) {
+          const snapshot = document.evaluate(
+            sel,
+            document,
+            null,
+            XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+            null,
+          );
+          const count = Math.min(snapshot.snapshotLength, max);
+          for (let index = 0; index < count; index += 1) {
+            const node = snapshot.snapshotItem(index);
+            if (node instanceof Element) elements.push(node);
+          }
+        } else {
+          elements.push(...Array.from(document.querySelectorAll(sel)).slice(0, max));
+        }
         return elements.map((element) => {
           const html = element as HTMLElement;
           const style = getComputedStyle(html);
@@ -546,7 +652,7 @@ export class DesktopSession {
               style.visibility !== "hidden" &&
               rect.width > 0 &&
               rect.height > 0,
-            enabled: !html.hasAttribute("disabled"),
+            enabled: !html.hasAttribute("disabled") && style.pointerEvents !== "none",
             rect: {
               x: Math.round(rect.x),
               y: Math.round(rect.y),
@@ -558,6 +664,7 @@ export class DesktopSession {
         });
       },
       resolved,
+      useXPath,
       limit,
     );
   }
@@ -612,10 +719,6 @@ export class DesktopSession {
       );
     }, maxDepth);
   }
-
-  // ---------------------------------------------------------------------------
-  // Interaction
-  // ---------------------------------------------------------------------------
 
   /** Waits for a *displayed* element, mirroring the spec-harness behaviour. */
   async waitFor(
@@ -682,7 +785,7 @@ export class DesktopSession {
   }
 
   async press(shortcut: string): Promise<void> {
-    await this.browser.keys(shortcut);
+    await this.browser.keys(formatShortcutKeys(shortcut));
   }
 
   async selectOption(selector: string, value: string, timeoutMs = 30_000): Promise<void> {
@@ -707,11 +810,25 @@ export class DesktopSession {
 
   async focus(selector: string, timeoutMs = 30_000): Promise<void> {
     const element = await this.waitFor(selector, timeoutMs);
+    const resolved = resolveSelector(selector);
+    const useXPath = isXPathSelector(resolved);
     await element.click().catch(async () => {
-      await this.browser.execute((css) => {
-        const element = document.querySelector(css);
-        if (element instanceof HTMLElement) element.focus();
-      }, resolveSelector(selector));
+      await this.browser.execute(
+        (sel, xpath) => {
+          const found = xpath
+            ? document.evaluate(
+                sel,
+                document,
+                null,
+                XPathResult.FIRST_ORDERED_NODE_TYPE,
+                null,
+              ).singleNodeValue
+            : document.querySelector(sel);
+          if (found instanceof HTMLElement) found.focus();
+        },
+        resolved,
+        useXPath,
+      );
     });
   }
 

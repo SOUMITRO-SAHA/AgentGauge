@@ -19,40 +19,59 @@
  */
 
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
+  DEFAULT_DESKTOP_ROOT,
   DEFAULT_E2E_BINARY,
   DesktopSession,
-  loadSessionState,
   clearSessionState,
+  killProcessTree,
+  loadSessionState,
   saveSessionState,
   type SessionState,
 } from "../lib/desktop-session.js";
 
-interface Args {
+export type FlagValue = string | boolean | readonly string[];
+
+export interface Args {
   readonly command: string;
   readonly positional: readonly string[];
-  readonly flags: Readonly<Record<string, string | boolean>>;
+  readonly flags: Readonly<Record<string, FlagValue>>;
 }
 
-function parseArgs(argv: readonly string[]): Args {
+const BOOLEAN_FLAGS = new Set(["json", "reuse", "quota-writes", "backend"]);
+const MULTI_FLAGS = new Set(["env", "arg"]);
+
+/** Parses CLI arguments without letting boolean flags swallow positionals. */
+export function parseArgs(argv: readonly string[]): Args {
   const [command, ...rest] = argv;
   if (!command) throw usage();
   const positional: string[] = [];
-  const flags: Record<string, string | boolean> = {};
+  const flags: Record<string, FlagValue> = {};
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index] ?? "";
-    if (token.startsWith("--")) {
-      const name = token.slice(2);
-      const next = rest[index + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        flags[name] = next;
-        index += 1;
-      } else {
-        flags[name] = true;
-      }
-    } else {
+    if (!token.startsWith("--")) {
       positional.push(token);
+      continue;
+    }
+    const name = token.slice(2);
+    if (BOOLEAN_FLAGS.has(name)) {
+      flags[name] = true;
+      continue;
+    }
+    const next = rest[index + 1];
+    if (next !== undefined && (MULTI_FLAGS.has(name) || !next.startsWith("--"))) {
+      if (MULTI_FLAGS.has(name)) {
+        const existing = Array.isArray(flags[name]) ? [...(flags[name] as string[])] : [];
+        existing.push(next);
+        flags[name] = existing;
+      } else {
+        flags[name] = next;
+      }
+      index += 1;
+    } else {
+      flags[name] = true;
     }
   }
   return { command, positional, flags };
@@ -86,7 +105,7 @@ function usage(): Error {
   );
 }
 
-async function liveSession(flags: Readonly<Record<string, string | boolean>>): Promise<DesktopSession> {
+async function liveSession(flags: Readonly<Record<string, FlagValue>>): Promise<DesktopSession> {
   const state = loadSessionState();
   if (!state) {
     throw new Error("no live session; run `agentgauge-desktop launch` first");
@@ -94,19 +113,27 @@ async function liveSession(flags: Readonly<Record<string, string | boolean>>): P
   return DesktopSession.attach(state.port, {
     binaryPath: state.binaryPath,
     dataDir: state.dataDir,
-    allowQuotaWrites: flags["quota-writes"] === true,
+    pid: state.pid,
+    processLogPath: state.processLogPath,
+    allowQuotaWrites: flags["quota-writes"] === true || state.allowQuotaWrites === true,
   });
 }
 
-async function persistState(session: DesktopSession, port: number): Promise<SessionState> {
-  const state = session.state();
-  saveSessionState({ ...state, port });
+function persistState(session: DesktopSession, port: number): SessionState {
+  const state = { ...session.state(), port };
+  saveSessionState(state);
   return state;
 }
 
-function stringList(value: string | boolean | undefined): readonly string[] {
-  if (value === undefined || value === true || value === false) return [];
+function stringList(value: FlagValue | undefined): readonly string[] {
+  if (value === undefined || typeof value === "boolean") return [];
+  if (Array.isArray(value)) return value.map(String);
   return [String(value)];
+}
+
+function singleString(value: FlagValue | undefined): string | undefined {
+  if (typeof value === "string") return value;
+  return undefined;
 }
 
 async function main(): Promise<number> {
@@ -128,29 +155,38 @@ async function main(): Promise<number> {
         if (separator <= 0) throw new Error(`--env expects K=V, got ${pair}`);
         env[pair.slice(0, separator)] = pair.slice(separator + 1);
       }
+      const binaryFlag = singleString(args.flags.binary);
+      const portFlag = singleString(args.flags.port);
+      const dataDirFlag = singleString(args.flags["data-dir"]);
+      const timeoutFlag = singleString(args.flags["start-timeout"]);
       const session = await DesktopSession.launch({
-        binaryPath: args.flags.binary ? String(args.flags.binary) : DEFAULT_E2E_BINARY,
-        port: args.flags.port ? Number(args.flags.port) : undefined,
-        dataDir: args.flags["data-dir"] ? String(args.flags["data-dir"]) : undefined,
+        binaryPath: binaryFlag ?? DEFAULT_E2E_BINARY,
+        port: portFlag ? Number(portFlag) : undefined,
+        dataDir: dataDirFlag,
         reuseDataDir: args.flags.reuse === true,
         env,
         args: stringList(args.flags.arg),
         allowQuotaWrites: args.flags["quota-writes"] === true,
-        startTimeoutMs: args.flags["start-timeout"]
-          ? Number(args.flags["start-timeout"])
-          : undefined,
+        startTimeoutMs: timeoutFlag ? Number(timeoutFlag) : undefined,
       });
-      const state = await persistState(session, session.state().port);
+      const state = persistState(session, session.state().port);
       emit("launched", state);
       await session.detach();
       return 0;
     }
     case "attach": {
-      const port = args.flags.port ? Number(args.flags.port) : (loadSessionState()?.port ?? 4445);
+      const previous = loadSessionState();
+      const portFlag = singleString(args.flags.port);
+      const port = portFlag ? Number(portFlag) : (previous?.port ?? 4445);
       const session = await DesktopSession.attach(port, {
-        binaryPath: args.flags.binary ? String(args.flags.binary) : undefined,
+        binaryPath: singleString(args.flags.binary) ?? previous?.binaryPath,
+        dataDir: previous?.dataDir,
+        pid: previous?.pid,
+        processLogPath: previous?.processLogPath,
+        allowQuotaWrites: args.flags["quota-writes"] === true || previous?.allowQuotaWrites === true,
       });
-      emit("attached", session.state());
+      const state = persistState(session, port);
+      emit("attached", state);
       await session.detach();
       return 0;
     }
@@ -163,14 +199,13 @@ async function main(): Promise<number> {
       const session = await DesktopSession.attach(state.port, {
         binaryPath: state.binaryPath,
         dataDir: state.dataDir,
+        pid: state.pid,
+        processLogPath: state.processLogPath,
       }).catch(() => null);
-      await session?.close();
-      if (state.pid && process.platform === "win32") {
-        const { spawn } = await import("node:child_process");
-        spawn("taskkill", ["/PID", String(state.pid), "/T", "/F"], {
-          windowsHide: true,
-          stdio: "ignore",
-        });
+      if (session) {
+        await session.close();
+      } else {
+        await killProcessTree(state.pid);
       }
       clearSessionState();
       console.log(`closed session (pid ${state.pid ?? "unknown"})`);
@@ -196,14 +231,13 @@ async function main(): Promise<number> {
       const session = await DesktopSession.attach(previous.port, {
         binaryPath: previous.binaryPath,
         dataDir: previous.dataDir,
+        pid: previous.pid,
+        processLogPath: previous.processLogPath,
       }).catch(() => null);
-      await session?.close();
-      if (previous.pid && process.platform === "win32") {
-        const { spawn } = await import("node:child_process");
-        spawn("taskkill", ["/PID", String(previous.pid), "/T", "/F"], {
-          windowsHide: true,
-          stdio: "ignore",
-        });
+      if (session) {
+        await session.close();
+      } else {
+        await killProcessTree(previous.pid);
       }
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       const relaunched = await DesktopSession.launch({
@@ -211,8 +245,9 @@ async function main(): Promise<number> {
         port: previous.port,
         dataDir: previous.dataDir,
         reuseDataDir: true,
+        allowQuotaWrites: previous.allowQuotaWrites === true,
       });
-      const state = await persistState(relaunched, relaunched.state().port);
+      const state = persistState(relaunched, relaunched.state().port);
       emit("restarted", state);
       await relaunched.detach();
       return 0;
@@ -237,8 +272,8 @@ async function main(): Promise<number> {
     case "type": {
       const session = await liveSession(args.flags);
       const selector = args.positional[0];
-      const text = String(args.flags.text ?? "");
-      if (!selector || args.flags.text === undefined) throw usage();
+      const text = singleString(args.flags.text);
+      if (!selector || text === undefined) throw usage();
       await session.setValue(selector, text);
       console.log(`type ${selector} ok`);
       await session.detach();
@@ -265,7 +300,8 @@ async function main(): Promise<number> {
     case "scroll": {
       const session = await liveSession(args.flags);
       const direction = args.positional[0] === "up" ? "up" : "down";
-      const amount = args.flags.amount ? Number(args.flags.amount) : 400;
+      const amountFlag = singleString(args.flags.amount);
+      const amount = amountFlag ? Number(amountFlag) : 400;
       await session.scroll(direction, amount);
       console.log(`scrolled ${direction} ${amount}px`);
       await session.detach();
@@ -284,7 +320,8 @@ async function main(): Promise<number> {
       const session = await liveSession(args.flags);
       const selector = args.positional[0];
       if (!selector) throw usage();
-      const timeout = args.flags.timeout ? Number(args.flags.timeout) : 30_000;
+      const timeoutFlag = singleString(args.flags.timeout);
+      const timeout = timeoutFlag ? Number(timeoutFlag) : 30_000;
       await session.waitFor(selector, timeout);
       console.log(`${selector} is displayed`);
       await session.detach();
@@ -304,22 +341,23 @@ async function main(): Promise<number> {
     }
     case "tree": {
       const session = await liveSession(args.flags);
-      const depth = args.flags.depth ? Number(args.flags.depth) : 12;
+      const depthFlag = singleString(args.flags.depth);
+      const depth = depthFlag ? Number(depthFlag) : 12;
       emit("tree", await session.tree(depth));
       await session.detach();
       return 0;
     }
     case "shot": {
       const session = await liveSession(args.flags);
-      const out = path.resolve(
-        args.flags.out
-          ? String(args.flags.out)
-          : path.join(".temp", "testing", "desktop", `shot-${Date.now()}.png`),
-      );
-      const saved = args.flags.element
-        ? await session.elementScreenshot(String(args.flags.element), out)
+      const outFlag = singleString(args.flags.out);
+      const out = outFlag
+        ? path.resolve(outFlag)
+        : path.join(DEFAULT_DESKTOP_ROOT, `shot-${Date.now()}.png`);
+      const elementFlag = singleString(args.flags.element);
+      const saved = elementFlag
+        ? await session.elementScreenshot(elementFlag, out)
         : await session.screenshot(out);
-      emit("screenshot", { path: path.resolve(out), bytes: saved.length });
+      emit("screenshot", { path: out, bytes: saved.length });
       await session.detach();
       return 0;
     }
@@ -348,7 +386,8 @@ async function main(): Promise<number> {
           }
         }
       } else {
-        const tail = args.flags.tail ? Number(args.flags.tail) : 40;
+        const tailFlag = singleString(args.flags.tail);
+        const tail = tailFlag ? Number(tailFlag) : 40;
         const lines = session.logTail(tail);
         if (asJson) {
           console.log(JSON.stringify(session.fullLogs().slice(-tail), null, 2));
@@ -361,8 +400,8 @@ async function main(): Promise<number> {
     }
     case "dispatch": {
       const session = await liveSession(args.flags);
-      const raw = args.flags.request;
-      if (!raw || typeof raw !== "string") throw usage();
+      const raw = singleString(args.flags.request);
+      if (!raw) throw usage();
       const request = JSON.parse(raw) as Record<string, unknown>;
       const response = await session.dispatch(request);
       emit("response", response);
@@ -374,16 +413,23 @@ async function main(): Promise<number> {
   }
 }
 
-try {
-  const code = await main();
-  process.exit(code);
-} catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  if (message.startsWith("usage:")) {
-    console.error(message);
-    process.exit(2);
-  } else {
-    console.error(`error: ${message}`);
-    process.exit(1);
-  }
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  main()
+    .then((code) => process.exit(code))
+    .catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.startsWith("usage:")) {
+        console.error(message);
+        process.exit(2);
+      } else {
+        console.error(`error: ${message}`);
+        process.exit(1);
+      }
+    });
 }
