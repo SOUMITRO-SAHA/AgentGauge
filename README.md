@@ -229,7 +229,7 @@ cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnin
 cargo check --manifest-path app/src-tauri/Cargo.toml
 ```
 
-The e2e suite drives the compiled app in its native webview and is verified on macOS and Windows. Read [CONTRIBUTING.md](CONTRIBUTING.md) for change-specific gates and PR expectations.
+The e2e suite drives the compiled app in its native webview and is verified on macOS and Windows. Read [CONTRIBUTING.md](CONTRIBUTING.md) for change-specific gates and PR expectations. The broader automated-testing infrastructure — environment preflight, the desktop-control interface for coding agents, Windows-native tray/Task-Scheduler/installer scenarios, visual regression, coverage, and the orchestration commands (`bun run test:preflight|unit|integration|native|smoke|visual|coverage|report|all|windows`) — is documented in [`docs/testing/README.md`](docs/testing/README.md), with the feature-to-test traceability matrix in [`docs/testing/traceability.md`](docs/testing/traceability.md).
 
 ## Architecture
 
