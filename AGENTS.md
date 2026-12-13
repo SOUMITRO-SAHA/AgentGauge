@@ -156,39 +156,45 @@ widget schema never asks Swift to infer quota identity from a display label.
 
 ## Terminal client and CLI
 
-The terminal client lives at the repository root in `cli/`, independent of
-the app build (like `website/`): `agentgauge` has three first-class surfaces
-— the desktop app, the interactive terminal app (`cli/src/tui/`, BetterTUI),
-and the non-interactive CLI (`cli/src/cli.ts`) — all served by the same Rust
-core:
+The terminal client is Rust inside the app crate:
+`app/src-tauri/src/modules/terminal_client/` (args, formatting, headless
+state, CLI dispatch, and the BetterTUI interactive app in `tui.rs`). The
+desktop binary dispatches its subcommands itself (`agentgauge status`,
+`agentgauge tui`, `--help`, `--version`) before Tauri starts; bare
+invocation still opens the GUI. On Windows — where a
+`windows_subsystem = "windows"` process cannot own a terminal — the same
+entry points ship as the console carrier binary `agentgauge-cli`
+(`app/src-tauri/src/bin/agentgauge-cli.rs`). `agentgauge` therefore has
+three first-class surfaces — desktop, TUI, CLI — over one core:
 
-- **The protocol is shared, never ported.** The terminal imports the schema
-  and types from `app/src/lib/ipc.ts` exactly as the renderer does (via the
-  `~` alias, which in `cli/tsconfig.json` points into `../app/src`). Adding a
-  capability means: Rust enum variant → `ipc.ts` schema → both clients
-  inherit it. Never re-declare a wire type in `cli/`.
-- **The IPC endpoint is one contract, two sides.** `terminal/src/ipc/endpoint.ts`
-  and `modules/ipc_host::Endpoint` must resolve identical paths and pipe
-  names; a change on one side is a change on the other, and the tests on
-  both sides pin it. The debug suffix and the `AGENTGAUGE_IPC_ENDPOINT`
-  override must keep meaning the same thing to a debug client and a debug
-  host.
-- **The IPC host is transport-only.** `modules/ipc_host` answers with
-  `commands::handle`'s output; business logic never moves into it. If a
-  request needs new behaviour, it belongs in the owning module, and both the
-  GUI and the terminal get it.
+- **One capability implementation.** Both terminal surfaces call
+  `commands::handle` against a headless `AppState` built from the same
+  stores and `agentgauge.db` (`terminal_client/state.rs`). There is no IPC
+  daemon, no socket, and no second wire schema to drift: a new protocol
+  capability reaches the terminal by adding a match arm, and the compiler
+  checks it. Never re-implement a capability inside the terminal client.
+- **BetterTUI means the Rust engine.** The interactive app builds on the
+  published `bettertui_engine` crate (pure Rust, statically linked); the
+  crate ships no widget kit, so `tui.rs` builds thin text nodes on engine
+  primitives. Do not reintroduce a JavaScript terminal client or a staged
+  native addon.
 - **Anything that spends quota stays behind explicit confirmation** in the
-  TUI and out of the CLI's read paths. The host must never schedule a send
-  on its own; polling ownership follows the background-service claim, and
-  the `sendPing` rule in this file applies unchanged.
-- **Terminal testing follows the same bar as the desktop:** a TUI change
-  ships with a rendering test (`bun run test` in `cli/`) and, when the change
-  is user-visible end to end, a scenario in the PTY suite
-  (`bun run test:e2e` in `cli/`, which builds the compiled binary and drives
-  it through a real terminal). CLI changes ship with unit tests for parsing
-  and output shaping, and the JSON contract (`--json`, exit codes, stderr
-  errors) is asserted in `app/src-tauri/tests/terminal_pty.rs`.
-- Full architecture, usage, and JSON shapes: [`cli/README.md`](cli/README.md).
+  TUI and out of the CLI's read paths. Rollover monitors may be toggled
+  from the TUI behind confirmation (they send nothing); scheduled kickoff
+  opt-ins stay on the desktop's Automation screen. The `sendPing` rule in
+  this file applies unchanged.
+- **Terminal testing follows the same bar as the desktop:** pure
+  parsing/formatting logic ships with unit tests in the module, and
+  end-to-end behaviour is asserted in the PTY suite
+  (`cargo test --test terminal_pty -- --test-threads=1` in `app/src-tauri`),
+  which drives the compiled `agentgauge-cli` binary through a real
+  pseudo-terminal. Live keyboard walks (palette, confirms, resize) are
+  verified with `hc` (`hc run` / `hc keys` / `hc read --lines 0`) against
+  a sandbox `AGENTGAUGE_DATA_DIR`; ConPTY swallows Ctrl+P (0x11 is XON),
+  so the palette itself is proven there and in unit tests, not in the PTY.
+- JSON contract: `--json` mirrors the protocol shapes (including
+  Antigravity `windows` and `quotaGroups`), stdout stays ANSI-free and
+  parseable, errors are structured on stderr, exit codes are 0/1/2.
 
 ## Documentation and commits (strict)
 

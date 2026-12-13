@@ -19,7 +19,6 @@
     "icons:generate": "bun run scripts/generate-icons.ts",
     "e2e:build": "bun run build:e2e && bun -e \"import { utimesSync } from 'node:fs'; utimesSync('src-tauri/build.rs', new Date(), new Date())\" && cd src-tauri && cargo build --features custom-protocol",
     "e2e": "bun run e2e:build && wdio run ./e2e/wdio.conf.ts",
-  "cli:build": "cd ../cli && bun run build",
     "test": "vitest run",
     "test:watch": "vitest",
     "widget:build": "./src-tauri/widget/build-widget.sh build",

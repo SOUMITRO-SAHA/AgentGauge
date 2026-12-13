@@ -14,6 +14,21 @@ edition = "2021"
 name = "agentgauge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# The desktop binary. On macOS/Linux it also dispatches the terminal
+# subcommands (`agentgauge status`, `agentgauge tui`, ...) before Tauri
+# starts, so one binary serves every surface.
+[[bin]]
+name = "agentgauge"
+path = "src/main.rs"
+
+# The Windows console carrier for the same terminal entry points. A
+# `windows_subsystem = "windows"` process cannot own a terminal (broken
+# pipes, no raw input), so on Windows the CLI/TUI live in this console
+# binary, built from the same crate and shipped beside `agentgauge.exe`.
+[[bin]]
+name = "agentgauge-cli"
+path = "src/bin/agentgauge-cli.rs"
+
 [features]
 # Tauri's switch between "load devUrl from the Vite dev server" and "serve the
 # bundled frontendDist". Enabling it lets a *debug* build embed the compiled
@@ -47,11 +62,13 @@ sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # same version, so this names an existing crate rather than adding one.
 # Approved by the user as part of the logger-service task.
 log = "0.4"
-# The local IPC host (`agentgauge serve`): a named pipe on Windows, a Unix
-# domain socket elsewhere, serving the shared `AppRequest`/`AppResponse`
-# protocol to the terminal client and CLI. `tauri` already puts tokio in the
-# graph for its async runtime; these features name the pieces the host needs.
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+# The interactive terminal app (`agentgauge tui`), migrated from the
+# TypeScript BetterTUI client to the published Rust engine crate. Pure Rust
+# by default (`napi` off: no Node addon is loaded), linked statically into
+# the binary - no staged native module. `crossterm` is the same version the
+# engine examples drive raw mode and input with.
+bettertui_engine = { version = "0.1.1", default-features = false }
+crossterm = "0.28"
 # E2E testing plugins. Registered only under #[cfg(debug_assertions)] in
 # src/lib.rs, so they are compiled into debug builds but never activated in release.
 tauri-plugin-wdio = "1"

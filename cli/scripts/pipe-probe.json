@@ -1,4 +1,0 @@
-{
-  "serverListens": true,
-  "roundTrip": "echo:ping"
-}
