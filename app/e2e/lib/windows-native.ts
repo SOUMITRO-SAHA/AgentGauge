@@ -105,6 +105,13 @@ foreach ($window in $windows) {
 $result | ConvertTo-Json -Depth 4 -Compress
 `;
 
+const DPI_AWARE_SNIPPET = `
+try {
+  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();' -Name DpiAware -Namespace Win32Dpi -ErrorAction SilentlyContinue
+  [Win32Dpi.DpiAware]::SetProcessDPIAware() | Out-Null
+} catch {}
+`;
+
 /**
  * Finds the AgentGauge notification-area button in the taskbar or overflow flyout.
  *
@@ -118,6 +125,7 @@ $result | ConvertTo-Json -Depth 4 -Compress
  * elements).
  */
 const TRAY_OPEN_SNIPPET = `
+${DPI_AWARE_SNIPPET}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
 $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -141,36 +149,46 @@ if ($trayWnd) {
 }
 
 if ($trayMatches.Count -eq 0) {
-  $chevron = $null
-  if ($trayWnd) {
-    foreach ($label in @('Show Hidden Icons', 'Notification Chevron')) {
-      $c = $trayWnd.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $label)))
-      if ($c) { $chevron = $c; break }
-    }
-  }
-  if ($chevron) {
-    try {
-      $chevron.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-      Start-Sleep -Milliseconds 700
-    } catch {}
-  } else {
-    Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtra);' -Name Kbd -Namespace Win32Tray
-    $release = 2
-    [Win32Tray.Kbd]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
-    [Win32Tray.Kbd]::keybd_event(0x42, 0, 0, [UIntPtr]::Zero)
-    [Win32Tray.Kbd]::keybd_event(0x42, 0, $release, [UIntPtr]::Zero)
-    [Win32Tray.Kbd]::keybd_event(0x5B, 0, $release, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 600
-    [Win32Tray.Kbd]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero)
-    [Win32Tray.Kbd]::keybd_event(0x0D, 0, $release, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 900
-  }
-
   $flyout = $null
   foreach ($className in @('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow')) {
     $classCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, $className)
     $candidate = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCondition)
-    if ($candidate) { $flyout = $candidate; break }
+    if ($candidate) {
+      $w = 0
+      try { $w = $candidate.Current.BoundingRectangle.Width } catch {}
+      if ($w -gt 0) { $flyout = $candidate; break }
+    }
+  }
+  if (-not $flyout) {
+    $chevron = $null
+    if ($trayWnd) {
+      foreach ($label in @('Show Hidden Icons', 'Notification Chevron')) {
+        $c = $trayWnd.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $label)))
+        if ($c) { $chevron = $c; break }
+      }
+    }
+    if ($chevron) {
+      try {
+        $chevron.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 700
+      } catch {}
+    } else {
+      Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtra);' -Name Kbd -Namespace Win32Tray
+      $release = 2
+      [Win32Tray.Kbd]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+      [Win32Tray.Kbd]::keybd_event(0x42, 0, 0, [UIntPtr]::Zero)
+      [Win32Tray.Kbd]::keybd_event(0x42, 0, $release, [UIntPtr]::Zero)
+      [Win32Tray.Kbd]::keybd_event(0x5B, 0, $release, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 600
+      [Win32Tray.Kbd]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero)
+      [Win32Tray.Kbd]::keybd_event(0x0D, 0, $release, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 900
+    }
+    foreach ($className in @('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow')) {
+      $classCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, $className)
+      $candidate = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCondition)
+      if ($candidate) { $flyout = $candidate; break }
+    }
   }
   if (-not $flyout) {
     $windowCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
@@ -185,11 +203,11 @@ if ($trayMatches.Count -eq 0) {
   if ($flyout) {
     $trayHost = $flyout
     $openedOverflow = $true
-    $ovAll = $flyout.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($element in $ovAll) {
-      $name = $element.Current.Name
+    $ovBtns = $flyout.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    foreach ($btn in $ovBtns) {
+      $name = $btn.Current.Name
       if ($name -and $name -match 'AgentGauge') {
-        $trayMatches.Add($element)
+        $trayMatches.Add($btn)
       }
     }
   }
@@ -259,18 +277,55 @@ Start-Sleep -Milliseconds 150
 Start-Sleep -Milliseconds 900
 
 $root2 = [System.Windows.Automation.AutomationElement]::RootElement
-$menuCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)
-$menu = $root2.FindFirst([System.Windows.Automation.TreeScope]::Children, $menuCondition)
+$menuCondition = New-Object System.Windows.Automation.OrCondition(
+  (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)),
+  (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32768'))
+)
+$menu = $null
+for ($attempt = 0; $attempt -lt 10 -and -not $menu; $attempt++) {
+  $menu = $root2.FindFirst([System.Windows.Automation.TreeScope]::Children, $menuCondition)
+  if (-not $menu) { Start-Sleep -Milliseconds 200 }
+}
 if (-not $menu) {
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-  Write-Output (@{ found = $true; menu = $false } | ConvertTo-Json -Compress)
+  Write-Output (@{ found = $true; menu = $false; targetRect = @{ x = [int]$rect.X; y = [int]$rect.Y; w = [int]$rect.Width; h = [int]$rect.Height } } | ConvertTo-Json -Compress)
   exit 0
 }
 
-$items = @()
+$items = New-Object System.Collections.Generic.List[string]
+$menuRects = @{}
 $itemCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
 $menuItems = $menu.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemCondition)
-foreach ($menuItem in $menuItems) { $items += $menuItem.Current.Name }
+foreach ($menuItem in $menuItems) {
+  $label = $menuItem.Current.Name
+  if ($label) { $items.Add($label) }
+}
+if ($items.Count -eq 0) {
+  Add-Type -MemberDefinition '
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr hMenu);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetMenuString(IntPtr hMenu, uint uIDItem, System.Text.StringBuilder lpString, int nMaxCount, uint uFlag);
+    [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr hWnd, IntPtr hMenu, uint uItem, out RECT lprcItem);
+  ' -Name NativeMenu -Namespace Win32Tray -ErrorAction SilentlyContinue
+  $menuHwnd = [IntPtr]$menu.Current.NativeWindowHandle
+  $hMenu = [Win32Tray.NativeMenu]::SendMessage($menuHwnd, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
+  if ($hMenu -ne [IntPtr]::Zero) {
+    $count = [Win32Tray.NativeMenu]::GetMenuItemCount($hMenu)
+    for ($idx = 0; $idx -lt $count; $idx++) {
+      $buf = New-Object System.Text.StringBuilder 512
+      $len = [Win32Tray.NativeMenu]::GetMenuString($hMenu, [uint32]$idx, $buf, 512, 0x00000400)
+      if ($len -gt 0) {
+        $text = $buf.ToString().Replace('&', '')
+        $items.Add($text)
+        $itemRect = New-Object Win32Tray.NativeMenu+RECT
+        if ([Win32Tray.NativeMenu]::GetMenuItemRect([IntPtr]::Zero, $hMenu, [uint32]$idx, [ref]$itemRect)) {
+          $menuRects[$text] = $itemRect
+        }
+      }
+    }
+  }
+}
 
 $screenshot = $null
 if ($ScreenshotPath) {
@@ -289,6 +344,10 @@ if ($ScreenshotPath) {
 if ($Item -eq '') {
   Write-Output (@{ found = $true; menu = $true; items = $items; screenshot = $screenshot } | ConvertTo-Json -Depth 3 -Compress)
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  if ($openedOverflow) {
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  }
   exit 0
 }
 
@@ -296,12 +355,19 @@ $chosen = $null
 foreach ($menuItem2 in $menuItems) {
   if ($menuItem2.Current.Name -eq $Item) { $chosen = $menuItem2; break }
 }
-if (-not $chosen) {
+if ($chosen) {
+  $chosen.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+} elseif ($menuRects.ContainsKey($Item)) {
+  $ir = $menuRects[$Item]
+  [Win32Tray.NativeCursor]::SetCursorPos([int](($ir.Left + $ir.Right) / 2), [int](($ir.Top + $ir.Bottom) / 2)) | Out-Null
+  Start-Sleep -Milliseconds 150
+  [Win32Tray.NativeMouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+  [Win32Tray.NativeMouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+} else {
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
   Write-Output (@{ found = $true; menu = $true; items = $items; matched = $false } | ConvertTo-Json -Compress)
   exit 0
 }
-$chosen.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Start-Sleep -Milliseconds 800
 Write-Output (@{ found = $true; menu = $true; items = $items; matched = $true; invoked = $Item } | ConvertTo-Json -Depth 3 -Compress)
 exit 0
@@ -313,6 +379,7 @@ param(
   [Parameter(Mandatory=$true)][string]$OutPath,
   [int]$TargetPid = 0
 )
+${DPI_AWARE_SNIPPET}
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -347,6 +414,7 @@ const SCREENSHOT_DESKTOP = `
 param(
   [Parameter(Mandatory=$true)][string]$OutPath
 )
+${DPI_AWARE_SNIPPET}
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

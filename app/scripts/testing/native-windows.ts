@@ -23,6 +23,7 @@ import { promisify } from "node:util";
 import { DesktopSession } from "../../e2e/lib/desktop-session.js";
 import {
   captureDesktopScreenshot,
+  listAgentGaugeWindows,
   screenshotWindowByTitle,
   taskbarPresent,
   trayAction,
@@ -124,6 +125,23 @@ function fixtureAgyScript(): string {
   ].join("\r\n");
 }
 
+function stubDisabledCodexScript(): string {
+  return ["@echo off", "echo stubbed for isolated tray test 1>&2", "exit /b 1", ""].join("\r\n");
+}
+
+function stubDisabledOpenCodeScript(): string {
+  return [
+    "@echo off",
+    'if "%~1"=="--version" (',
+    "  echo opencode 2.99.9-e2e-fixture",
+    "  exit /b 0",
+    ")",
+    "echo stubbed for isolated tray test 1>&2",
+    "exit /b 1",
+    "",
+  ].join("\r\n");
+}
+
 async function processAlive(pid: number): Promise<boolean> {
   try {
     const listing = await run("tasklist", ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"], {
@@ -152,7 +170,11 @@ async function main(): Promise<number> {
   };
 
   const fixturePath = path.join(workDir, "agy-e2e-fixture.cmd");
+  const codexStubPath = path.join(workDir, "codex-e2e-stub.cmd");
+  const opencodeStubPath = path.join(workDir, "opencode-e2e-stub.cmd");
   fs.writeFileSync(fixturePath, fixtureAgyScript());
+  fs.writeFileSync(codexStubPath, stubDisabledCodexScript());
+  fs.writeFileSync(opencodeStubPath, stubDisabledOpenCodeScript());
 
   const taskbar = await taskbarPresent();
   if (!taskbar.present) {
@@ -195,7 +217,11 @@ async function main(): Promise<number> {
 
   const session = await DesktopSession.launch({
     port: Number(process.env.AGENTGAUGE_TEST_WEBDRIVER_PORT ?? 4465),
-    env: { AGENTGAUGE_ANTIGRAVITY_PATH: fixturePath },
+    env: {
+      AGENTGAUGE_ANTIGRAVITY_PATH: fixturePath,
+      AGENTGAUGE_CODEX_PATH: codexStubPath,
+      AGENTGAUGE_OPENCODE_PATH: opencodeStubPath,
+    },
   });
   const pid = session.state().pid;
   try {
@@ -205,10 +231,18 @@ async function main(): Promise<number> {
       `pid ${pid}`,
     );
 
-    await new Promise((resolve) => setTimeout(resolve, 12_000));
-
-    const tray = await trayStatus();
-    const match = tray.matches[0];
+    let tray = await trayStatus();
+    const pollDeadline = Date.now() + 25_000;
+    while (
+      Date.now() < pollDeadline &&
+      !tray.matches.some((entry) => /Antigravity/i.test(entry.name ?? "") && (entry.name ?? "").includes("%"))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      tray = await trayStatus();
+    }
+    const match =
+      tray.matches.find((entry) => /Antigravity/i.test(entry.name ?? "")) ??
+      tray.matches[0];
     record(
       "tray button found with a reading-bearing tooltip",
       tray.trayFound && match !== undefined && /AgentGauge/i.test(match.name ?? ""),
@@ -248,7 +282,18 @@ async function main(): Promise<number> {
       windowInfo.found ? `${windowInfo.width}x${windowInfo.height}` : (windowInfo.reason ?? "window not found"),
     );
 
-    await trayAction("invoke", "Quit AgentGauge");
+    const leftClick = await trayAction("leftclick");
+    const windowsAfterLeft = await listAgentGaugeWindows();
+    record(
+      "tray left-click keeps/brings the main window visible",
+      leftClick.found === true &&
+        leftClick.invoked === "left" &&
+        pid !== null &&
+        windowsAfterLeft.some((entry) => entry.pid === pid),
+      `invoked=${String(leftClick.invoked)} windowPresent=${pid !== null && windowsAfterLeft.some((entry) => entry.pid === pid)}`,
+    );
+
+    const quitResult = await trayAction("invoke", "Quit AgentGauge");
     let terminated = false;
     if (pid) {
       for (let waited = 0; waited < 10_000; waited += 500) {
@@ -259,7 +304,11 @@ async function main(): Promise<number> {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
     }
-    record("tray Quit AgentGauge terminates the app", terminated, `pid ${pid} gone=${terminated}`);
+    record(
+      "tray Quit AgentGauge terminates the app",
+      terminated,
+      `pid ${pid} gone=${terminated} action=${JSON.stringify(quitResult)}`,
+    );
   } finally {
     await session.close();
   }
