@@ -9,8 +9,8 @@
  *   bun run scripts/testing/preflight.ts --json
  *
  * The script is host-aware: Windows checks (MSVC, WebView2, UIA) are required
- * on `win32` and informational elsewhere, so the same entry point works when
- * the macOS leg of this initiative runs it from its own worktree.
+ * on `win32` and skipped elsewhere, so the same entry point works when the
+ * macOS leg of this initiative runs it from its own worktree.
  */
 
 import { execFile } from "node:child_process";
@@ -63,6 +63,24 @@ async function check(
   }
 }
 
+async function windowsCheck(
+  id: string,
+  name: string,
+  requiredOnWindows: boolean,
+  probe: () => Promise<string>,
+): Promise<Check> {
+  if (!isWindows) {
+    return {
+      id,
+      name,
+      required: false,
+      status: "skip",
+      detail: `Windows-only check (host is ${process.platform})`,
+    };
+  }
+  return check(id, name, requiredOnWindows, probe);
+}
+
 async function version(command: string, args: string[]): Promise<string> {
   const { stdout } = await run(command, args, { timeout: 30_000, windowsHide: true });
   return stdout.trim().split(/\r?\n/)[0] ?? "";
@@ -86,8 +104,9 @@ function diskFreeGb(): Promise<number> {
     const stats = fs.statfsSync(repoRoot);
     return Promise.resolve(Math.round((stats.bsize * stats.bavail) / 1024 ** 3));
   }
+  const driveLetter = path.parse(repoRoot).root.replace(/[:\\]/g, "") || "C";
   return powershell(
-    "[math]::Round((Get-PSDrive -Name C).Free/1GB, 1)",
+    `[math]::Round((Get-PSDrive -Name ${driveLetter}).Free/1GB, 1)`,
   ).then(Number);
 }
 
@@ -120,9 +139,9 @@ async function msvcVersion(): Promise<string> {
     ],
     { timeout: 30_000, windowsHide: true },
   );
-  const version = out.stdout.trim();
-  if (!version) throw new Error("no VS instance with the C++ workload");
-  return version;
+  const found = out.stdout.trim();
+  if (!found) throw new Error("no VS instance with the C++ workload");
+  return found;
 }
 
 async function uiaAvailable(): Promise<string> {
@@ -191,27 +210,27 @@ async function main(): Promise<number> {
     await check("toolchain-pin", "Pinned Rust toolchain resolves", true, pinnedToolchain),
   );
   checks.push(
-    await check(
+    await windowsCheck(
       "powershell",
       "Windows PowerShell",
-      isWindows,
+      true,
       () => version("powershell", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"]),
     ),
   );
   checks.push(
-    await check("msvc", "MSVC C++ build tools", isWindows, msvcVersion),
+    await windowsCheck("msvc", "MSVC C++ build tools", true, msvcVersion),
   );
   checks.push(
-    await check("webview2", "WebView2 Runtime", isWindows, webView2Version),
+    await windowsCheck("webview2", "WebView2 Runtime", true, webView2Version),
   );
   checks.push(
-    await check("uia", "UI Automation (UIA3) types", isWindows, uiaAvailable),
+    await windowsCheck("uia", "UI Automation (UIA3) types", true, uiaAvailable),
   );
   checks.push(
-    await check("session", "Interactive desktop session", false, interactiveSession),
+    await windowsCheck("session", "Interactive desktop session", false, interactiveSession),
   );
   checks.push(
-    await check("display", "Primary display", false, displayInfo),
+    await windowsCheck("display", "Primary display", false, displayInfo),
   );
   checks.push(
     await check("disk", "Free disk space", true, async () => {
@@ -244,13 +263,14 @@ async function main(): Promise<number> {
     `${JSON.stringify(report, null, 2)}\n`,
   );
 
+  if (process.argv.includes("--json")) {
+    console.log(JSON.stringify(report, null, 2));
+    return report.passed ? 0 : 1;
+  }
+
   for (const result of checks) {
     const mark = result.status === "pass" ? "PASS" : result.status.toUpperCase();
     console.log(`${mark.padEnd(5)} ${result.name}: ${firstLine(result.detail)}`);
-  }
-
-  if (process.argv.includes("--json")) {
-    console.log(JSON.stringify(report, null, 2));
   }
 
   console.log(
@@ -261,4 +281,14 @@ async function main(): Promise<number> {
   return report.passed ? 0 : 1;
 }
 
-process.exitCode = await main();
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}
