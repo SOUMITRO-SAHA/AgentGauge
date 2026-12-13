@@ -14,14 +14,16 @@
  *    real user data is read, verifies the window renders (via UIA), and
  *    closes it.
  * 4. Uninstalls silently and verifies removal.
- * 5. Restores the production task definition and running state if the
- *    installed app re-registered the task (the release GUI installs the
- *    background service at startup by design).
- * 6. MSI: attempts a silent install into an isolated target; an elevation
- *    block is recorded as a blocker, never silently skipped.
+ * 5. Restores the production task definition and running state (or removes a
+ *    task registered on a clean machine) in a `finally` block so errors can
+ *    never leave the host pointing at a temporary binary.
+ * 6. MSI: attempts a silent install into an isolated target when safe; a
+ *    pre-existing `InstallDir` registry entry or elevation block is recorded
+ *    as a blocker, never silently skipped.
  *
  * Writes `.temp/testing/installers.json` for the report step. Exit code 2
- * means partially blocked (recorded), 1 means failed, 0 means passed.
+ * means partially blocked with zero hard failures, 1 means failed, 0 means
+ * passed.
  */
 
 import { execFile, spawn } from "node:child_process";
@@ -30,6 +32,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { killProcessTree } from "../../e2e/lib/desktop-session.js";
 import {
   listAgentGaugeWindows,
   screenshotWindowByTitle,
@@ -77,6 +80,7 @@ function runVerbatim(
     });
   });
 }
+
 const appDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const repoRoot = path.dirname(appDir);
 const workDir = path.join(repoRoot, ".temp", "testing", "installers");
@@ -132,6 +136,8 @@ async function waitForCondition(
 }
 
 async function main(): Promise<number> {
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
   if (process.platform !== "win32") {
     console.error("the installer scenarios are Windows-only");
     return 2;
@@ -144,21 +150,27 @@ async function main(): Promise<number> {
     console.log(`${passed ? "PASS" : "FAIL"} ${step}: ${detail}`);
   };
 
-  const setupNames = fs
-    .readdirSync(path.join(bundleDir, "nsis"), { recursive: true })
-    .map(String)
-    .filter((file) => file.endsWith("-setup.exe"));
+  const nsisDir = path.join(bundleDir, "nsis");
+  const msiDir = path.join(bundleDir, "msi");
+  const setupNames = fs.existsSync(nsisDir)
+    ? fs
+        .readdirSync(nsisDir, { recursive: true })
+        .map(String)
+        .filter((file) => file.endsWith("-setup.exe"))
+    : [];
   const nsisSetup = setupNames
-    .map((file) => path.join(bundleDir, "nsis", file))
+    .map((file) => path.join(nsisDir, file))
     .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
-  const msiFile = fs
-    .readdirSync(path.join(bundleDir, "msi"))
-    .map(String)
-    .filter((file) => file.endsWith(".msi"))
-    .map((file) => path.join(bundleDir, "msi", file))[0];
+  const msiFile = fs.existsSync(msiDir)
+    ? fs
+        .readdirSync(msiDir)
+        .map(String)
+        .filter((file) => file.endsWith(".msi"))
+        .map((file) => path.join(msiDir, file))[0]
+    : undefined;
 
   if (!nsisSetup) {
-    record("NSIS installer exists", false, `no *-setup.exe under ${bundleDir}\\nsis; run bun run build:win`);
+    record("NSIS installer exists", false, `no *-setup.exe under ${nsisDir}; run bun run build:win`);
     return 1;
   }
   record("NSIS installer exists", true, nsisSetup);
@@ -181,6 +193,7 @@ async function main(): Promise<number> {
   );
 
   const isolatedDir = path.join(workDir, "isolated install AgentGauge-Ω");
+  fs.rmSync(isolatedDir, { recursive: true, force: true });
 
   const productionExe = path.join(
     process.env.LOCALAPPDATA ?? "C:",
@@ -194,232 +207,286 @@ async function main(): Promise<number> {
       }
     : null;
 
-  const installArgs = ["/S", `/D=${isolatedDir}`];
-  let installOk = false;
-  try {
-    await runVerbatim(nsisSetup, installArgs, 300_000);
-    installOk = true;
-  } catch (error) {
-    record("NSIS silent install (isolated dir)", false, error instanceof Error ? error.message : String(error));
-  }
-  const exePath = path.join(isolatedDir, "agentgauge.exe");
-  const installSettled = await waitForCondition(() => Promise.resolve(fs.existsSync(exePath)), 30_000);
-  record(
-    "NSIS silent install (isolated dir with Unicode + spaces)",
-    installOk && installSettled,
-    `${exePath} exists=${installSettled}`,
-  );
-
-  if (!installSettled && productionBefore) {
-    const changed =
-      fs.statSync(productionExe).mtimeMs !== productionBefore.mtimeMs ||
-      fs.statSync(productionExe).size !== productionBefore.size;
-    if (changed) {
-      record(
-        "production install integrity",
-        false,
-        "the isolated install did not land but the production exe changed; restoring it from this build",
-      );
-    }
-  }
-
-  const uninstaller = path.join(isolatedDir, "uninstall.exe");
-  record(
-    "uninstaller present",
-    fs.existsSync(uninstaller),
-    uninstaller,
-  );
-  const version = installSettled ? await exeVersion(exePath) : null;
-  record(
-    "installed exe carries the app version",
-    version !== null && version.length > 0,
-    `FileVersion=${version ?? "(none)"}`,
-  );
-
-  const sandboxAppData = path.join(workDir, "appdata-sandbox");
-  fs.mkdirSync(sandboxAppData, { recursive: true });
-  let windowSeen = false;
-  if (installSettled) {
-    const child = spawn(exePath, [], {
-      env: {
-        ...process.env,
-        APPDATA: sandboxAppData,
-      },
-      stdio: "ignore",
-      windowsHide: true,
-      detached: false,
-    });
-    const pid = child.pid;
-    const deadline = Date.now() + 45_000;
-    while (Date.now() < deadline) {
-      const windows = await listAgentGaugeWindows();
-      if (windows.some((entry) => entry.pid === pid)) {
-        windowSeen = true;
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 700));
-    }
-    record(
-      "installed release exe launches and renders its window (sandboxed APPDATA)",
-      windowSeen,
-      `pid ${pid} windowSeen=${windowSeen}`,
-    );
-
-    if (windowSeen && pid) {
-      const shot = path.join(workDir, "installed-window.png");
-      const info = await screenshotWindowByTitle("AgentGauge", shot);
-      record(
-        "installed window screenshot captured",
-        info.found === true && fs.existsSync(shot) && fs.statSync(shot).size > 1_000,
-        info.found ? `${info.width}x${info.height}` : "capture failed",
-      );
-    }
-
-    const taskAfterLaunch = await taskInfo("AgentGaugeBackground");
-    record(
-      "release GUI auto-registers the background service (documented behaviour observed)",
-      true,
-      `installed=${taskAfterLaunch.exists} taskToRun=${taskAfterLaunch.taskToRun}`,
-    );
-
-    spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
-  }
-
-  if (fs.existsSync(uninstaller)) {
-    try {
-      await run(uninstaller, ["/S"], { timeout: 300_000, windowsHide: true });
-    } catch (error) {
-      record("NSIS silent uninstall invoked", false, error instanceof Error ? error.message : String(error));
-    }
-  }
-  const removed = await waitForCondition(() => Promise.resolve(!fs.existsSync(exePath)), 60_000);
-  record(
-    "NSIS uninstall removes the isolated install",
-    removed,
-    `${exePath} exists=${fs.existsSync(exePath)}`,
-  );
-
-  const taskAfter = await taskInfo("AgentGaugeBackground");
-  let restored = true;
-  if (production.exists) {
-    const changed =
-      taskAfter.taskToRun !== production.taskToRun || !taskAfter.exists;
-    if (changed && productionXml) {
-      await taskRegisterFromXml("AgentGaugeBackground", productionXmlPath);
-      if (production.running) {
-        await taskControl("AgentGaugeBackground", "start");
-        await new Promise((resolve) => setTimeout(resolve, 2_500));
-      }
-      const finalState = await taskInfo("AgentGaugeBackground");
-      restored =
-        finalState.exists && finalState.taskToRun === production.taskToRun;
-      record(
-        "production task restored to its recorded definition",
-        restored,
-        `taskToRun=${finalState.taskToRun} running=${finalState.running}`,
-      );
-    } else {
-      record(
-        "production task untouched by the isolated install/uninstall",
-        taskAfter.exists === production.exists,
-        `taskToRun=${taskAfter.taskToRun}`,
-      );
-    }
-  }
-
+  let spawnedPid: number | undefined;
   let msiOutcome = "not attempted";
   let msiBlocked = false;
-  if (msiFile) {
-    const installDirValue = await powershellOutput(
-      "(Get-ItemProperty 'HKCU:\\Software\\SOUMITRO SAHA\\AgentGauge' -Name InstallDir -ErrorAction SilentlyContinue).InstallDir",
+  const incidents: string[] = [];
+
+  try {
+    const installArgs = ["/S", `/D=${isolatedDir}`];
+    let installOk = false;
+    try {
+      await runVerbatim(nsisSetup, installArgs, 300_000);
+      installOk = true;
+    } catch (error) {
+      record(
+        "NSIS silent install (isolated dir)",
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    const exePath = path.join(isolatedDir, "agentgauge.exe");
+    const installSettled = await waitForCondition(
+      () => Promise.resolve(fs.existsSync(exePath)),
+      30_000,
     );
-    if (installDirValue) {
-      msiBlocked = true;
-      msiOutcome = `BLOCKED without running: this machine already records AgentGauge's InstallDir (${installDirValue}) and the MSI resolves INSTALLDIR through an AppSearch on that value, which overrides any command-line INSTALLDIR/TARGETDIR. Running it here would install over the production location, so the isolated-MSI verification requires a machine without a prior AgentGauge install (or an elevated per-machine context). Verified on this machine: the override attempt resolved to ${installDirValue}.`;
-    } else {
-      const msiLog = path.join(workDir, "msi-install.log");
-      const msiTarget = path.join(workDir, "msi-isolated");
-      try {
-        await run(
-          "msiexec",
-          [
-            "/i",
-            msiFile,
-            "/qn",
-            "/norestart",
-            "/L*v",
-            msiLog,
-            `TARGETDIR=${msiTarget}`,
-            `INSTALLDIR=${msiTarget}`,
-            "ALLUSERS=2",
-            "MSIINSTALLPERUSER=1",
-          ],
-          { timeout: 600_000, windowsHide: true },
+    record(
+      "NSIS silent install (isolated dir with Unicode + spaces)",
+      installOk && installSettled,
+      `${exePath} exists=${installSettled}`,
+    );
+
+    if (!installSettled && productionBefore && fs.existsSync(productionExe)) {
+      const changed =
+        fs.statSync(productionExe).mtimeMs !== productionBefore.mtimeMs ||
+        fs.statSync(productionExe).size !== productionBefore.size;
+      if (changed) {
+        record(
+          "production install integrity",
+          false,
+          "the isolated install did not land but the production exe changed",
         );
-        const log = fs.existsSync(msiLog) ? fs.readFileSync(msiLog, "utf8") : "";
-        const landedIsolated = log.includes(`INSTALLDIR = ${msiTarget}`);
-        const msiExe = path.join(msiTarget, "AgentGauge", "agentgauge.exe");
-        const msiInstalled = fs.existsSync(msiExe) || landedIsolated;
-        msiOutcome = msiInstalled ? `installed to ${msiTarget}` : "install completed but the INSTALLDIR override did not take (see log)";
-        if (msiInstalled) {
-          const msiUninstall = await run(
-            "msiexec",
-            ["/x", msiFile, "/qn", "/norestart"],
-            { timeout: 600_000, windowsHide: true },
-          ).then(
-            () => "uninstalled",
-            (error) => `uninstall failed: ${String(error)}`,
-          );
-          msiOutcome += `; ${msiUninstall}`;
-        } else {
-          msiBlocked = true;
-        }
-      } catch (error) {
-        msiBlocked = true;
-        msiOutcome = `silent MSI install did not complete (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); log: ${msiLog}. Tauri's WiX default is per-machine and requires elevation; record as blocked rather than skipping.`;
       }
     }
-  } else {
-    msiOutcome = `no MSI under ${bundleDir}\\msi`;
+
+    const uninstaller = path.join(isolatedDir, "uninstall.exe");
+    record("uninstaller present", fs.existsSync(uninstaller), uninstaller);
+    const version = installSettled ? await exeVersion(exePath) : null;
+    record(
+      "installed exe carries the app version",
+      version !== null && version.length > 0,
+      `FileVersion=${version ?? "(none)"}`,
+    );
+
+    const sandboxAppData = path.join(workDir, "appdata-sandbox");
+    fs.mkdirSync(sandboxAppData, { recursive: true });
+    let windowSeen = false;
+    if (installSettled) {
+      const child = spawn(exePath, [], {
+        env: {
+          ...process.env,
+          APPDATA: sandboxAppData,
+        },
+        stdio: "ignore",
+        windowsHide: true,
+        detached: false,
+      });
+      spawnedPid = child.pid;
+      const deadline = Date.now() + 45_000;
+      while (Date.now() < deadline) {
+        const windows = await listAgentGaugeWindows();
+        if (spawnedPid && windows.some((entry) => entry.pid === spawnedPid)) {
+          windowSeen = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      record(
+        "installed release exe launches and renders its window (sandboxed APPDATA)",
+        windowSeen,
+        `pid ${spawnedPid ?? "none"} windowSeen=${windowSeen}`,
+      );
+
+      if (windowSeen && spawnedPid) {
+        const shot = path.join(workDir, "installed-window.png");
+        const info = await screenshotWindowByTitle("AgentGauge", shot, spawnedPid);
+        record(
+          "installed window screenshot captured",
+          info.found === true && fs.existsSync(shot) && fs.statSync(shot).size > 1_000,
+          info.found ? `${info.width}x${info.height}` : (info.reason ?? "capture failed"),
+        );
+      }
+
+      const taskAfterLaunch = await taskInfo("AgentGaugeBackground");
+      record(
+        "release GUI auto-registers the background service (documented behaviour observed)",
+        true,
+        `installed=${taskAfterLaunch.exists} taskToRun=${taskAfterLaunch.taskToRun}`,
+      );
+
+      await killProcessTree(spawnedPid);
+      spawnedPid = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+
+    if (fs.existsSync(uninstaller)) {
+      try {
+        await run(uninstaller, ["/S"], { timeout: 300_000, windowsHide: true });
+      } catch (error) {
+        record(
+          "NSIS silent uninstall invoked",
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+    const removed = await waitForCondition(
+      () => Promise.resolve(!fs.existsSync(exePath)),
+      60_000,
+    );
+    record(
+      "NSIS uninstall removes the isolated install",
+      removed,
+      `${exePath} exists=${fs.existsSync(exePath)}`,
+    );
+
+    if (msiFile) {
+      const installDirValue = await powershellOutput(
+        "(Get-ItemProperty 'HKCU:\\Software\\SOUMITRO SAHA\\AgentGauge' -Name InstallDir -ErrorAction SilentlyContinue).InstallDir",
+      );
+      if (installDirValue) {
+        msiBlocked = true;
+        msiOutcome = `BLOCKED without running: this machine already records AgentGauge's InstallDir (${installDirValue}) and the MSI resolves INSTALLDIR through an AppSearch on that value, which overrides any command-line INSTALLDIR/TARGETDIR. Running it here would install over the production location, so the isolated-MSI verification requires a machine without a prior AgentGauge install (or an elevated per-machine context).`;
+      } else {
+        const msiLog = path.join(workDir, "msi-install.log");
+        const msiTarget = path.join(workDir, "msi-isolated");
+        try {
+          await run(
+            "msiexec",
+            [
+              "/i",
+              msiFile,
+              "/qn",
+              "/norestart",
+              "/L*v",
+              msiLog,
+              `TARGETDIR=${msiTarget}`,
+              `INSTALLDIR=${msiTarget}`,
+              "ALLUSERS=2",
+              "MSIINSTALLPERUSER=1",
+            ],
+            { timeout: 600_000, windowsHide: true },
+          );
+          const log = fs.existsSync(msiLog) ? fs.readFileSync(msiLog, "utf8") : "";
+          const landedIsolated = log.includes(`INSTALLDIR = ${msiTarget}`);
+          const msiExe = path.join(msiTarget, "AgentGauge", "agentgauge.exe");
+          const msiInstalled = fs.existsSync(msiExe) || landedIsolated;
+          msiOutcome = msiInstalled
+            ? `installed to ${msiTarget}`
+            : "install completed but the INSTALLDIR override did not take (see log)";
+          if (msiInstalled) {
+            const msiUninstall = await run(
+              "msiexec",
+              ["/x", msiFile, "/qn", "/norestart"],
+              { timeout: 600_000, windowsHide: true },
+            ).then(
+              () => "uninstalled",
+              (error) => `uninstall failed: ${String(error)}`,
+            );
+            msiOutcome += `; ${msiUninstall}`;
+          } else {
+            msiBlocked = true;
+          }
+        } catch (error) {
+          msiBlocked = true;
+          msiOutcome = `silent MSI install did not complete (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); log: ${msiLog}. Tauri's WiX default is per-machine and requires elevation; record as blocked rather than skipping.`;
+        }
+      }
+    } else {
+      msiOutcome = `no MSI under ${msiDir}`;
+    }
+    record(
+      "MSI silent install verified (or honestly blocked)",
+      !msiFile || (!msiBlocked && msiOutcome.startsWith("installed")),
+      msiOutcome,
+    );
+  } finally {
+    if (spawnedPid) {
+      await killProcessTree(spawnedPid);
+      spawnedPid = undefined;
+    }
+
+    const taskAfter = await taskInfo("AgentGaugeBackground").catch(() => null);
+    if (production.exists) {
+      const changed =
+        !taskAfter ||
+        taskAfter.taskToRun !== production.taskToRun ||
+        !taskAfter.exists;
+      if (changed && productionXml) {
+        try {
+          await taskControl("AgentGaugeBackground", "stop").catch(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          await taskRegisterFromXml("AgentGaugeBackground", productionXmlPath);
+          if (production.running) {
+            await taskControl("AgentGaugeBackground", "start");
+            await new Promise((resolve) => setTimeout(resolve, 2_500));
+          }
+          const finalState = await taskInfo("AgentGaugeBackground");
+          const restored =
+            finalState.exists && finalState.taskToRun === production.taskToRun;
+          record(
+            "production task restored to its recorded definition",
+            restored,
+            `taskToRun=${finalState.taskToRun} running=${finalState.running}`,
+          );
+        } catch (error) {
+          record(
+            "production task restored to its recorded definition",
+            false,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } else {
+        record(
+          "production task untouched by the isolated install/uninstall",
+          taskAfter !== null && taskAfter.exists === production.exists,
+          `taskToRun=${taskAfter?.taskToRun ?? "(unavailable)"}`,
+        );
+      }
+    } else if (taskAfter?.exists) {
+      try {
+        await taskControl("AgentGaugeBackground", "stop");
+        await taskControl("AgentGaugeBackground", "unregister");
+        const cleared = await taskInfo("AgentGaugeBackground");
+        record(
+          "test-registered background task removed on clean host",
+          !cleared.exists,
+          `exists=${cleared.exists}`,
+        );
+      } catch (error) {
+        record(
+          "test-registered background task removed on clean host",
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
   }
-  record(
-    "MSI silent install verified (or honestly blocked)",
-    !msiFile || (!msiBlocked && msiOutcome.startsWith("installed")),
-    msiOutcome,
-  );
 
-  const hardFailures = steps.filter((step) => !step.passed && !step.step.includes("MSI"));
-  const passed = hardFailures.length === 0;
-
-  const incidents: string[] = [];
-  const productionAfterAll =
-    productionBefore && fs.existsSync(productionExe)
-      ? { size: fs.statSync(productionExe).size, mtimeMs: fs.statSync(productionExe).mtimeMs }
-      : null;
+  const productionAfterAll = fs.existsSync(productionExe)
+    ? { size: fs.statSync(productionExe).size, mtimeMs: fs.statSync(productionExe).mtimeMs }
+    : null;
   const productionChanged =
     (productionBefore === null) !== (productionAfterAll === null) ||
     (productionBefore !== null &&
       productionAfterAll !== null &&
       (productionBefore.size !== productionAfterAll.size ||
         Math.abs(productionBefore.mtimeMs - productionAfterAll.mtimeMs) > 5_000));
-  if (productionChanged || (production.exists && !(await taskInfo("AgentGaugeBackground")).exists)) {
+  if (
+    productionChanged ||
+    (production.exists && !(await taskInfo("AgentGaugeBackground")).exists)
+  ) {
     incidents.push(
-      "the production install changed during the scenarios; reinstalling from this build and restoring the service",
+      "the production install changed during the scenarios; restoring recorded state",
     );
-    try {
-      await runVerbatim(nsisSetup, ["/S"], 300_000);
-    } catch (error) {
-      incidents.push(`reinstall failed: ${error instanceof Error ? error.message : String(error)}`);
+    if (productionBefore !== null) {
+      try {
+        await runVerbatim(nsisSetup, ["/S"], 300_000);
+      } catch (error) {
+        incidents.push(
+          `reinstall failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     if (productionXml) {
       try {
+        await taskControl("AgentGaugeBackground", "stop").catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
         await taskRegisterFromXml("AgentGaugeBackground", productionXmlPath);
       } catch (error) {
-        incidents.push(`task re-register failed: ${error instanceof Error ? error.message : String(error)}`);
+        incidents.push(
+          `task re-register failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
     if (production.running) {
@@ -427,7 +494,9 @@ async function main(): Promise<number> {
         await taskControl("AgentGaugeBackground", "start");
         await new Promise((resolve) => setTimeout(resolve, 4_000));
       } catch (error) {
-        incidents.push(`service start failed: ${error instanceof Error ? error.message : String(error)}`);
+        incidents.push(
+          `service start failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
     const finalTask = await taskInfo("AgentGaugeBackground");
@@ -448,7 +517,9 @@ async function main(): Promise<number> {
         await taskControl("AgentGaugeBackground", "start");
         await new Promise((resolve) => setTimeout(resolve, 4_000));
       } catch (error) {
-        incidents.push(`service restart failed: ${error instanceof Error ? error.message : String(error)}`);
+        incidents.push(
+          `service restart failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
     const finalService = await taskInfo("AgentGaugeBackground");
@@ -459,8 +530,13 @@ async function main(): Promise<number> {
     );
   }
 
+  const hardFailures = steps.filter(
+    (step) => !step.passed && !(msiBlocked && step.step.includes("MSI")),
+  );
+  const passed = hardFailures.length === 0 && !msiBlocked;
+
   const report = {
-    startedAt: new Date().toISOString(),
+    startedAt,
     finishedAt: new Date().toISOString(),
     suites: [
       {
@@ -469,9 +545,9 @@ async function main(): Promise<number> {
         passed,
         blocked: msiBlocked,
         total: steps.length,
-        failed: steps.filter((step) => !step.passed).length,
-        skipped: 0,
-        durationMs: 0,
+        failed: hardFailures.length,
+        skipped: msiBlocked ? 1 : 0,
+        durationMs: Date.now() - startedMs,
         detail: steps.map((step) => `${step.step}: ${step.detail}`).join(" | "),
         evidence: ".temp/testing/installers/",
         incidents,
@@ -482,7 +558,19 @@ async function main(): Promise<number> {
     path.join(repoRoot, ".temp", "testing", "installers.json"),
     `${JSON.stringify(report, null, 2)}\n`,
   );
-  return msiBlocked ? 2 : passed ? 0 : 1;
+  if (hardFailures.length > 0) return 1;
+  if (msiBlocked) return 2;
+  return 0;
 }
 
-process.exitCode = await main();
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}

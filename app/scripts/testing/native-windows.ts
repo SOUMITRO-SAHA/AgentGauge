@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 
 import { DesktopSession } from "../../e2e/lib/desktop-session.js";
 import {
+  captureDesktopScreenshot,
   screenshotWindowByTitle,
   taskbarPresent,
   trayAction,
@@ -125,17 +126,19 @@ function fixtureAgyScript(): string {
 
 async function processAlive(pid: number): Promise<boolean> {
   try {
-    const listing = await run("tasklist", ["/FI", `PID eq ${pid}`, "/NH"], {
+    const listing = await run("tasklist", ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"], {
       timeout: 15_000,
       windowsHide: true,
     });
-    return !listing.stdout.includes("INFO:");
+    return listing.stdout.includes(`"${pid}"`);
   } catch {
     return false;
   }
 }
 
 async function main(): Promise<number> {
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
   if (process.platform !== "win32") {
     console.error("the Windows-native scenarios are Windows-only");
     return 2;
@@ -153,8 +156,16 @@ async function main(): Promise<number> {
 
   const taskbar = await taskbarPresent();
   if (!taskbar.present) {
+    const desktopShot = path.join(workDir, "desktop.png");
+    const shot = await captureDesktopScreenshot(desktopShot).catch(() => ({
+      captured: false,
+    }));
+    const evidence =
+      shot.captured && fs.existsSync(desktopShot)
+        ? ".temp/testing/native-windows/desktop.png"
+        : null;
     const report = {
-      startedAt: new Date().toISOString(),
+      startedAt,
       finishedAt: new Date().toISOString(),
       suites: [
         {
@@ -164,10 +175,10 @@ async function main(): Promise<number> {
           blocked: true,
           total: 1,
           failed: 0,
-          skipped: 0,
-          durationMs: 0,
+          skipped: 1,
+          durationMs: Date.now() - startedMs,
           detail: `BLOCKED: this session has no taskbar/notification area (${taskbar.detail || "no Shell_TrayWnd or XamlExplorerHostIslandWindow window in this station"}); the tray icon exists but has no visible host. Verified via window-station enumeration. The scenario is implemented and runs unblocked wherever a taskbar exists.`,
-          evidence: ".temp/testing/native-windows/desktop.png",
+          evidence,
         },
       ],
     };
@@ -230,22 +241,21 @@ async function main(): Promise<number> {
     );
 
     const windowShot = path.join(workDir, "window.png");
-    const windowInfo = await screenshotWindowByTitle("AgentGauge", windowShot);
+    const windowInfo = await screenshotWindowByTitle("AgentGauge", windowShot, pid ?? undefined);
     record(
       "native window screenshot captured via UIA rect",
       windowInfo.found === true && fs.existsSync(windowShot) && fs.statSync(windowShot).size > 1_000,
-      windowInfo.found ? `${windowInfo.width}x${windowInfo.height}` : "window not found",
+      windowInfo.found ? `${windowInfo.width}x${windowInfo.height}` : (windowInfo.reason ?? "window not found"),
     );
 
     await trayAction("invoke", "Quit AgentGauge");
-    let terminated = true;
+    let terminated = false;
     if (pid) {
       for (let waited = 0; waited < 10_000; waited += 500) {
         if (!(await processAlive(pid))) {
           terminated = true;
           break;
         }
-        terminated = false;
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
     }
@@ -256,7 +266,7 @@ async function main(): Promise<number> {
 
   const passed = steps.every((step) => step.passed);
   const report = {
-    startedAt: new Date().toISOString(),
+    startedAt,
     finishedAt: new Date().toISOString(),
     suites: [
       {
@@ -266,7 +276,7 @@ async function main(): Promise<number> {
         total: steps.length,
         failed: steps.filter((step) => !step.passed).length,
         skipped: 0,
-        durationMs: 0,
+        durationMs: Date.now() - startedMs,
         detail: steps.map((step) => `${step.step}: ${step.detail}`).join(" | "),
         evidence: ".temp/testing/native-windows/",
       },
@@ -279,4 +289,14 @@ async function main(): Promise<number> {
   return passed ? 0 : 1;
 }
 
-process.exitCode = await main();
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}
