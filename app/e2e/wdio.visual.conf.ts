@@ -32,7 +32,12 @@ export const config: WebdriverIO.Config = {
   reporters: ["spec"],
 
   onPrepare() {
-    fs.rmSync(E2E_DATA_DIR, { recursive: true, force: true });
+    fs.rmSync(E2E_DATA_DIR, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    });
     fs.mkdirSync(E2E_DATA_DIR, { recursive: true });
     fs.writeFileSync(
       path.join(E2E_DATA_DIR, "onboarding.json"),

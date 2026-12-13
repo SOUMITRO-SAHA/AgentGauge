@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { E2E_DATA_DIR } from "./data-dir.js";
+import { E2E_SPEC_FILES, SMOKE_SPEC_FILES } from "./specs-list.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,46 +31,10 @@ export const config: WebdriverIO.Config = {
   // instances would race exactly as a glob does.
   //
   // capabilities first: it probes the harness itself, not fixtures.
-  specs: [
-    [
-      path.join(here, "specs", "capabilities.e2e.ts"),
-      path.join(here, "specs", "features", "onboarding-startup.e2e.ts"),
-      path.join(here, "specs", "features", "onboarding.e2e.ts"),
-      path.join(here, "specs", "features", "persistence.e2e.ts"),
-      path.join(here, "specs", "features", "dashboard.e2e.ts"),
-      path.join(here, "specs", "features", "cli-detection.e2e.ts"),
-      path.join(here, "specs", "features", "usage-tabs.e2e.ts"),
-      path.join(here, "specs", "features", "kickoff.e2e.ts"),
-      path.join(here, "specs", "features", "automation.e2e.ts"),
-      path.join(here, "specs", "features", "automation-antigravity.e2e.ts"),
-      path.join(here, "specs", "features", "widget.e2e.ts"),
-      path.join(here, "specs", "features", "widget-setup.e2e.ts"),
-      path.join(here, "specs", "features", "settings.e2e.ts"),
-      path.join(here, "specs", "features", "updates.e2e.ts"),
-      path.join(here, "specs", "features", "styling.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "stats.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "volume-access-gate.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "all-plans.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "codex-loading.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "model-cost-display.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "model-mix-cache.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "heatmap.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "cost-trends.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "local-sessions.e2e.ts"),
-      path.join(here, "specs", "features", "stats", "responsive.e2e.ts"),
-      path.join(here, "specs", "features", "antigravity-stats.e2e.ts"),
-      path.join(here, "specs", "features", "process", "process.e2e.ts"),
-      path.join(here, "specs", "features", "process", "responsive.e2e.ts"),
-      path.join(here, "specs", "features", "process", "cpu-ports.e2e.ts"),
-      path.join(here, "specs", "features", "process", "storage-service.e2e.ts"),
-      path.join(here, "specs", "features", "process", "freshness-error.e2e.ts"),
-      path.join(here, "specs", "features", "navigation.e2e.ts"),
-      path.join(here, "specs", "features", "sidebar-collapse.e2e.ts"),
-      path.join(here, "specs", "features", "dev-test-screen.e2e.ts"),
-      path.join(here, "specs", "features", "windows-platform.e2e.ts"),
-      path.join(here, "specs", "onboarding-visual.e2e.ts"),
-    ],
-  ],
+  specs: [[...E2E_SPEC_FILES]],
+  suites: {
+    smoke: [[...SMOKE_SPEC_FILES]],
+  },
   maxInstances: 1,
   // Every spec file drives the SAME renderer, because the app is a single
   // window. A `tauri.mock()` installed by one file therefore replaces the one
@@ -90,7 +55,7 @@ export const config: WebdriverIO.Config = {
       "junit",
       {
         outputDir: path.join(here, "..", "..", ".temp", "testing", "junit"),
-        outputFile: "wdio.xml",
+        outputFileFormat: () => "wdio.xml",
       },
     ],
   ],
@@ -98,7 +63,12 @@ export const config: WebdriverIO.Config = {
   onPrepare() {
     // Start the app as a returning user. Specs that exercise first-run
     // onboarding seed their own state explicitly through the legacy import.
-    fs.rmSync(E2E_DATA_DIR, { recursive: true, force: true });
+    fs.rmSync(E2E_DATA_DIR, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    });
     fs.mkdirSync(E2E_DATA_DIR, { recursive: true });
     fs.writeFileSync(
       path.join(E2E_DATA_DIR, "onboarding.json"),

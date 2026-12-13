@@ -9,13 +9,14 @@
  *
  * - builds once through `bun run e2e:build` (the build constraint stays owned
  *   by one path);
- * - runs every feature spec in its own wdio invocation, so each file gets a
- *   freshly wiped sandbox and a fresh app process (strictly more isolation
- *   than sharing one worker);
- * - bounds each file with a hard timeout, kills the whole process tree on
+ * - reads the exact ordered spec list from `e2e/wdio.conf.ts` so non-suite
+ *   specs (`audit.e2e.ts`, `visual/screens.e2e.ts`) are never pulled in;
+ * - runs every feature spec in its own wdio invocation with a freshly wiped
+ *   sandbox and fresh app process;
+ * - bounds each file with a hard timeout, awaits process-tree termination on
  *   expiry, and retries a timed-out file once before recording it failed;
- * - aggregates per-file pass/fail into `.temp/testing/native.json` and lets
- *   the junit reporter files accumulate per run for the report step.
+ * - writes per-file logs and JUnit XML using path-derived slugs (preventing
+ *   duplicate-basename collisions) and aggregates into `.temp/testing/native.json`.
  *
  * Exit code 1 when any file stays failing after its retry.
  */
@@ -26,12 +27,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { E2E_SPEC_FILES } from "../../e2e/specs-list.js";
+
 const run = promisify(execFile);
 const appDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const repoRoot = path.dirname(appDir);
-const specsRoot = path.join(appDir, "e2e", "specs");
 
 const FILE_TIMEOUT_MS = 25 * 60_000;
+const ANSI_CSI_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
 interface FileResult {
   readonly file: string;
@@ -40,31 +43,70 @@ interface FileResult {
   readonly detail: string;
 }
 
-function featureSpecs(): readonly string[] {
-  const files: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.name.endsWith(".e2e.ts")) files.push(path.relative(appDir, full));
-    }
-  };
-  for (const entry of fs.readdirSync(specsRoot, { withFileTypes: true })) {
-    const full = path.join(specsRoot, entry.name);
-    if (entry.isDirectory()) walk(full);
-    else if (entry.name.endsWith(".e2e.ts")) files.push(path.relative(appDir, full));
-  }
-  return files.sort();
+/** Returns the ordered e2e spec list declared in `e2e/specs-list.ts`, relative to `app/`. */
+export function configuredSpecs(): readonly string[] {
+  return E2E_SPEC_FILES.map((specPath) =>
+    path.relative(appDir, path.resolve(appDir, specPath)).split(path.sep).join("/"),
+  );
 }
 
-function killTree(pid: number): void {
+/** Derives a collision-free artifact filename slug from an app-relative spec path. */
+export function specArtifactSlug(relativeFile: string): string {
+  const normalized = relativeFile.split(path.sep).join("/");
+  const trimmed = normalized
+    .replace(/^e2e\/specs\//, "")
+    .replace(/\.e2e\.ts$/, "");
+  return trimmed.replace(/[^a-zA-Z0-9._-]+/g, "-");
+}
+
+/**
+ * Parses wdio's `Spec Files:` summary line.
+ *
+ * `@wdio/cli` omits the `N failed,` segment whenever zero specs failed, so the
+ * failed count is optional and defaults to `0`.
+ */
+export function parseWdioSummary(
+  rawOutput: string,
+  exitCode: number | null,
+): { passed: boolean; detail: string } {
+  const plain = rawOutput.replace(ANSI_CSI_PATTERN, "");
+  const matches = [
+    ...plain.matchAll(
+      /Spec Files:\s*(\d+) passed(?:,\s*(\d+) retries)?(?:,\s*(\d+) failed)?(?:,\s*(\d+) skipped)?,\s*(\d+) total/g,
+    ),
+  ];
+  const summary = matches[matches.length - 1];
+  if (summary) {
+    const passedCount = Number(summary[1]);
+    const failedCount = Number(summary[3] ?? 0);
+    return {
+      passed: failedCount === 0 && passedCount > 0 && exitCode === 0,
+      detail: `${passedCount} passed, ${failedCount} failed`,
+    };
+  }
+  return {
+    passed: false,
+    detail: `exit ${exitCode}: ${plain.slice(-300).replace(/\s+/g, " ")}`,
+  };
+}
+
+async function killTree(pid: number | undefined): Promise<void> {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return;
   if (process.platform === "win32") {
-    spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-  } else {
+    await run("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      windowsHide: true,
+      timeout: 15_000,
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
     try {
-      process.kill(-pid, "SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {
-      // The process may already be gone.
+      return;
     }
   }
 }
@@ -75,12 +117,22 @@ function runFile(
 ): Promise<{ passed: boolean; detail: string; durationMs: number }> {
   return new Promise((resolve) => {
     const startedAt = Date.now();
+    const slug = specArtifactSlug(file);
+    const junitDir = path.join(repoRoot, ".temp", "testing", "junit");
+    fs.rmSync(path.join(junitDir, "wdio.xml"), { force: true });
+
     const child = spawn(
       process.execPath,
       ["run", "wdio", "run", "./e2e/wdio.conf.ts", "--spec", `./${file.split(path.sep).join("/")}`],
-      { cwd: appDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+      {
+        cwd: appDir,
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
     );
     let output = "";
+    let settled = false;
     const capture = (chunk: Buffer) => {
       output += chunk.toString("utf8");
       if (output.length > 400_000) output = output.slice(-200_000);
@@ -88,43 +140,45 @@ function runFile(
     child.stdout?.on("data", capture);
     child.stderr?.on("data", capture);
 
-    const timer = setTimeout(() => {
-      killTree(child.pid ?? 0);
+    const writeLog = (raw: string) => {
+      const plain = raw.replace(ANSI_CSI_PATTERN, "");
+      const logsDir = path.join(repoRoot, ".temp", "testing", "e2e-files");
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.writeFileSync(path.join(logsDir, `${slug}.log`), plain);
+    };
+
+    const timer = setTimeout(async () => {
+      if (settled) return;
+      settled = true;
+      writeLog(output);
+      await killTree(child.pid);
       resolve({
         passed: false,
-        detail: `timed out after ${Math.round(timeoutMs / 60_000)} min; last output: ${output.slice(-300).replace(/\s+/g, " ")}`,
+        detail: `timed out after ${Math.round(timeoutMs / 60_000)} min; last output: ${output
+          .replace(ANSI_CSI_PATTERN, "")
+          .slice(-300)
+          .replace(/\s+/g, " ")}`,
         durationMs: Date.now() - startedAt,
       });
     }, timeoutMs);
 
     child.once("exit", (code) => {
       clearTimeout(timer);
-      const plain = output.replace(/\x1b\[[0-9;]*m/g, "");
-      const logsDir = path.join(repoRoot, ".temp", "testing", "e2e-files");
-      fs.mkdirSync(logsDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(logsDir, `${path.basename(file, ".e2e.ts")}.log`),
-        plain,
-      );
-      const summary = [...plain.matchAll(/Spec Files:\s*(\d+) passed,\s*(\d+) failed/g)][0];
-      if (summary) {
-        resolve({
-          passed: Number(summary[2]) === 0 && code === 0,
-          detail: `${summary[1]} passed, ${summary[2]} failed`,
-          durationMs: Date.now() - startedAt,
-        });
-      } else {
-        resolve({
-          passed: false,
-          detail: `exit ${code}: ${plain.slice(-300).replace(/\s+/g, " ")}`,
-          durationMs: Date.now() - startedAt,
-        });
-      }
+      if (settled) return;
+      settled = true;
+      writeLog(output);
+      const parsed = parseWdioSummary(output, code);
+      resolve({
+        passed: parsed.passed,
+        detail: parsed.detail,
+        durationMs: Date.now() - startedAt,
+      });
     });
   });
 }
 
 async function main(): Promise<number> {
+  const startedAt = new Date().toISOString();
   console.log("building the e2e binary once for the whole chunked run…");
   await run("bun", ["run", "e2e:build"], {
     cwd: appDir,
@@ -133,9 +187,10 @@ async function main(): Promise<number> {
     maxBuffer: 32 * 1024 * 1024,
   });
 
-  const files = featureSpecs();
+  const files = configuredSpecs();
   console.log(`${files.length} spec files to run.`);
   const results: FileResult[] = [];
+  const junitDir = path.join(repoRoot, ".temp", "testing", "junit");
 
   for (const [index, file] of files.entries()) {
     console.log(`\n[${index + 1}/${files.length}] ${file}`);
@@ -148,9 +203,9 @@ async function main(): Promise<number> {
     console.log(
       `  ${outcome.passed ? "PASS" : "FAIL"} (${Math.round(outcome.durationMs / 1000)}s) ${outcome.detail}`,
     );
-    const junitDir = path.join(repoRoot, ".temp", "testing", "junit");
     if (fs.existsSync(junitDir)) {
-      const target = path.join(junitDir, `wdio-${path.basename(file, ".e2e.ts")}.xml`);
+      const slug = specArtifactSlug(file);
+      const target = path.join(junitDir, `wdio-${slug}.xml`);
       const latest = path.join(junitDir, "wdio.xml");
       if (fs.existsSync(latest)) fs.renameSync(latest, target);
     }
@@ -158,7 +213,7 @@ async function main(): Promise<number> {
 
   const failedFiles = results.filter((result) => !result.passed);
   const report = {
-    startedAt: new Date().toISOString(),
+    startedAt,
     finishedAt: new Date().toISOString(),
     suites: [
       {
@@ -170,7 +225,10 @@ async function main(): Promise<number> {
         skipped: 0,
         durationMs: results.reduce((sum, result) => sum + result.durationMs, 0),
         detail: results
-          .map((result) => `${path.basename(result.file)}: ${result.passed ? "PASS" : "FAIL"} (${result.detail})`)
+          .map(
+            (result) =>
+              `${specArtifactSlug(result.file)}: ${result.passed ? "PASS" : "FAIL"} (${result.detail})`,
+          )
           .join(" | "),
         evidence: ".temp/testing/junit/ + .temp/testing/native.json",
       },
@@ -194,4 +252,14 @@ async function main(): Promise<number> {
   return 0;
 }
 
-process.exitCode = await main();
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}
