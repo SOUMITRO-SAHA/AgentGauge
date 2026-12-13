@@ -27,7 +27,7 @@ path = "src/main.rs"
 # binary, built from the same crate and shipped beside `agentgauge.exe`.
 [[bin]]
 name = "agentgauge-cli"
-path = "src/bin/agentgauge-cli.rs"
+path = "cli/agentgauge-cli.rs"
 
 [features]
 # Tauri's switch between "load devUrl from the Vite dev server" and "serve the

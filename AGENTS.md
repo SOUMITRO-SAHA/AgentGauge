@@ -157,19 +157,19 @@ widget schema never asks Swift to infer quota identity from a display label.
 ## Terminal client and CLI
 
 The terminal client is Rust inside the app crate:
-`app/src-tauri/src/modules/terminal_client/` (args, formatting, headless
+`app/src-tauri/cli/` (args, formatting, headless
 state, CLI dispatch, and the BetterTUI interactive app in `tui.rs`). The
 desktop binary dispatches its subcommands itself (`agentgauge status`,
 `agentgauge tui`, `--help`, `--version`) before Tauri starts; bare
 invocation still opens the GUI. On Windows — where a
 `windows_subsystem = "windows"` process cannot own a terminal — the same
 entry points ship as the console carrier binary `agentgauge-cli`
-(`app/src-tauri/src/bin/agentgauge-cli.rs`). `agentgauge` therefore has
+(`app/src-tauri/cli/agentgauge-cli.rs`). `agentgauge` therefore has
 three first-class surfaces — desktop, TUI, CLI — over one core:
 
 - **One capability implementation.** Both terminal surfaces call
   `commands::handle` against a headless `AppState` built from the same
-  stores and `agentgauge.db` (`terminal_client/state.rs`). There is no IPC
+  stores and `agentgauge.db` (`cli/state.rs`). There is no IPC
   daemon, no socket, and no second wire schema to drift: a new protocol
   capability reaches the terminal by adding a match arm, and the compiler
   checks it. Never re-implement a capability inside the terminal client.

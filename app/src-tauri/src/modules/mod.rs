@@ -18,6 +18,7 @@ pub mod permissions;
 pub mod process_insights;
 pub mod providers;
 pub mod settings;
+#[path = "../../cli/mod.rs"]
 pub mod terminal_client;
 pub mod tray_widget;
 pub mod updates;
