@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 
 const visualDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(visualDir, "../../..");
 export const baselineRoot = path.join(visualDir, "__baselines__");
 
 export function baselineDirForPlatform(platform = process.platform): string {
@@ -26,7 +27,7 @@ export function baselineDirForPlatform(platform = process.platform): string {
 }
 
 export function candidateDirForRun(runId: string): string {
-  return path.join(baselineRoot, "..", "candidates", runId);
+  return path.join(repoRoot, ".temp", "testing", "visual", "diffs", runId);
 }
 
 export interface CompareResult {
@@ -132,6 +133,7 @@ export async function compareScenario(
       reason: `size changed: baseline ${baselineSize.width}x${baselineSize.height}, candidate ${candidateSize.width}x${candidateSize.height}`,
     };
   }
+  fs.mkdirSync(diffDir, { recursive: true });
   const diffPath = path.join(diffDir, `${scenario}-diff.png`);
   const changedRatio = diffPngs(baselinePath, candidatePath, diffPath);
   return {

@@ -1,15 +1,16 @@
 /**
- * Visual-regression runner.
+ * Visual-regression runner (`bun run test:visual`).
  *
  * Runs the visual wdio config (capturing candidate screenshots), then either
  * rebaselines (`--update-baseline`, copying candidates to the per-OS baseline
- * directory) or pixel-compares every candidate against its baseline and
- * writes `.temp/testing/visual.json`. A missing baseline is a failure that
- * names the rebaseline command; a size change is a failure; a changed-pixel
- * ratio above `VISUAL_THRESHOLD` is a failure with a diff image path.
+ * directory) or pixel-compares every candidate against its baseline, writing
+ * `.temp/testing/visual.json` in both modes. A missing baseline is a failure
+ * that names the rebaseline command; a size change is a failure; a
+ * changed-pixel ratio above `VISUAL_THRESHOLD` is a failure with a diff image
+ * path under `.temp/testing/visual/diffs/`.
  *
- *   bun run scripts/testing/visual.ts
- *   bun run scripts/testing/visual.ts --update-baseline
+ *   bun run test:visual
+ *   bun run test:visual --update-baseline
  */
 
 import { execFile } from "node:child_process";
@@ -31,22 +32,12 @@ const appDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.
 const repoRoot = path.dirname(appDir);
 
 async function main(): Promise<number> {
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
   if (process.platform !== "win32" && process.platform !== "darwin") {
     console.error("visual baselines are maintained per OS; this host is not supported yet");
     return 2;
   }
-
-  console.log("building the e2e binary and running the visual capture suite…");
-  await run("bun", ["run", "e2e:build"], {
-    cwd: appDir,
-    timeout: 20 * 60_000,
-    windowsHide: true,
-  });
-  await run("bun", ["run", "wdio", "run", "./e2e/wdio.visual.conf.ts"], {
-    cwd: appDir,
-    timeout: 20 * 60_000,
-    windowsHide: true,
-  });
 
   const candidatesDir = path.join(
     repoRoot,
@@ -56,6 +47,22 @@ async function main(): Promise<number> {
     "candidates",
     process.platform,
   );
+  fs.rmSync(candidatesDir, { recursive: true, force: true });
+
+  console.log("building the e2e binary and running the visual capture suite…");
+  await run("bun", ["run", "e2e:build"], {
+    cwd: appDir,
+    timeout: 20 * 60_000,
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  await run("bun", ["run", "wdio", "run", "./e2e/wdio.visual.conf.ts"], {
+    cwd: appDir,
+    timeout: 20 * 60_000,
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+
   if (!fs.existsSync(candidatesDir)) {
     console.error(`no candidate captures were produced at ${candidatesDir}`);
     return 1;
@@ -64,6 +71,13 @@ async function main(): Promise<number> {
     .readdirSync(candidatesDir)
     .filter((file) => file.endsWith(".png"))
     .sort();
+  if (candidates.length === 0) {
+    console.error(`zero candidate PNGs were produced in ${candidatesDir}`);
+    return 1;
+  }
+
+  const testingDir = path.join(repoRoot, ".temp", "testing");
+  fs.mkdirSync(testingDir, { recursive: true });
 
   if (process.argv.includes("--update-baseline")) {
     const baselineDir = baselineDirForPlatform();
@@ -72,6 +86,27 @@ async function main(): Promise<number> {
       fs.copyFileSync(path.join(candidatesDir, file), path.join(baselineDir, file));
       console.log(`baseline updated: ${file}`);
     }
+    const baselineReport = {
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      suites: [
+        {
+          suite: `visual baselines captured (${process.platform})`,
+          executed: true,
+          passed: true,
+          total: candidates.length,
+          failed: 0,
+          skipped: 0,
+          durationMs: Date.now() - startedMs,
+          detail: `${candidates.length} baselines updated: ${candidates.join(", ")}`,
+          evidence: `app/e2e/visual/__baselines__/${process.platform}/`,
+        },
+      ],
+    };
+    fs.writeFileSync(
+      path.join(testingDir, "visual.json"),
+      `${JSON.stringify(baselineReport, null, 2)}\n`,
+    );
     console.log(
       `${candidates.length} baselines captured for ${process.platform}. Review them before committing.`,
     );
@@ -99,7 +134,7 @@ async function main(): Promise<number> {
 
   const passed = results.every((result) => result.withinThreshold);
   const report = {
-    startedAt: new Date().toISOString(),
+    startedAt,
     finishedAt: new Date().toISOString(),
     suites: [
       {
@@ -109,19 +144,32 @@ async function main(): Promise<number> {
         total: results.length,
         failed: results.filter((result) => !result.withinThreshold).length,
         skipped: 0,
-        durationMs: 0,
+        durationMs: Date.now() - startedMs,
         detail: results
-          .map((result) => `${result.scenario}: ${(result.changedRatio * 100).toFixed(3)}%${result.reason ? ` (${result.reason})` : ""}`)
+          .map(
+            (result) =>
+              `${result.scenario}: ${(result.changedRatio * 100).toFixed(3)}%${result.reason ? ` (${result.reason})` : ""}`,
+          )
           .join(" | "),
         evidence: ".temp/testing/visual/",
       },
     ],
   };
   fs.writeFileSync(
-    path.join(repoRoot, ".temp", "testing", "visual.json"),
+    path.join(testingDir, "visual.json"),
     `${JSON.stringify(report, null, 2)}\n`,
   );
   return passed ? 0 : 1;
 }
 
-process.exitCode = await main();
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}
