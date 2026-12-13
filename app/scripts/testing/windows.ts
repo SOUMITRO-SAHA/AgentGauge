@@ -5,9 +5,9 @@
  * recorded), Rust tests (parsed), the full native e2e suite (JUnit
  * recorded), Windows-native tray verification, the Task Scheduler
  * lifecycle, installer scenarios (building the installers first if
- * missing), the release-build isolation check, and visual regression
- * (capturing baselines on the first run, comparing afterwards), then
- * aggregates everything with the report step.
+ * missing), the release-build isolation check, coverage measurement, and
+ * visual regression (capturing baselines on the first run, comparing
+ * afterwards), then aggregates everything with the report step.
  *
  * Exit codes: 0 every suite passed; 1 at least one suite failed; 2
  * completed but blocked suites remain (e.g. tray without a taskbar in the
@@ -39,19 +39,67 @@ const STEPS: ReadonlyArray<{ readonly name: string; readonly script: string; rea
   { name: "visual regression", script: "scripts/testing/visual.ts" },
 ];
 
+/** Extracts a numeric child-process exit code from an `execFile` rejection. */
+export function extractExitCode(error: unknown): number {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "number" && Number.isInteger(code)) return code;
+  }
+  return 1;
+}
+
+/**
+ * Sums all `test result:` summary lines emitted by `cargo test`.
+ *
+ * `cargo test` runs multiple targets (lib, bin, integration tests, doctests)
+ * and prefixes each summary with `ok.` or `FAILED.`.
+ */
+export function parseCargoTestSummary(stdout: string): {
+  readonly matched: boolean;
+  readonly passed: number;
+  readonly failed: number;
+  readonly ignored: number;
+} {
+  const matches = [
+    ...stdout.matchAll(
+      /test result:\s+(?:ok|FAILED)\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored/g,
+    ),
+  ];
+  if (matches.length === 0) {
+    return { matched: false, passed: 0, failed: 0, ignored: 0 };
+  }
+  let passed = 0;
+  let failed = 0;
+  let ignored = 0;
+  for (const match of matches) {
+    passed += Number(match[1]);
+    failed += Number(match[2]);
+    ignored += Number(match[3]);
+  }
+  return { matched: true, passed, failed, ignored };
+}
+
 async function runStep(
   command: string,
   args: readonly string[],
   options: { cwd?: string; timeout?: number } = {},
 ): Promise<number> {
-  const { stdout } = await run(command, args, {
-    cwd: options.cwd ?? appDir,
-    timeout: options.timeout ?? 40 * 60_000,
-    windowsHide: true,
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (stdout) console.log(stdout.slice(-4_000));
-  return 0;
+  try {
+    const { stdout } = await run(command, args, {
+      cwd: options.cwd ?? appDir,
+      timeout: options.timeout ?? 40 * 60_000,
+      windowsHide: true,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (stdout) console.log(stdout.slice(-4_000));
+    return 0;
+  } catch (error) {
+    const execError = error as { stdout?: string; stderr?: string; message?: string };
+    if (execError.stdout) console.log(execError.stdout.slice(-4_000));
+    if (execError.stderr) console.error(execError.stderr.slice(-2_000));
+    else if (execError.message) console.error(execError.message.slice(-2_000));
+    return extractExitCode(error);
+  }
 }
 
 interface UnitProfileResult {
@@ -61,10 +109,55 @@ interface UnitProfileResult {
   readonly failed: number;
 }
 
+function readUnitCountsFrom(filePath: string): {
+  total: number;
+  failed: number;
+  skipped: number;
+} {
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
+      numTotalTests?: number;
+      numFailedTests?: number;
+      numSkippedTests?: number;
+    };
+    return {
+      total: raw.numTotalTests ?? 0,
+      failed: raw.numFailedTests ?? 0,
+      skipped: raw.numSkippedTests ?? 0,
+    };
+  } catch {
+    return { total: 0, failed: 0, skipped: 0 };
+  }
+}
+
+function writeMergedUnitCounts(
+  total: number,
+  failed: number,
+  skipped: number,
+  startedAtMs: number,
+): void {
+  fs.writeFileSync(
+    path.join(testingDir, "unit.json"),
+    `${JSON.stringify(
+      {
+        numTotalTests: total,
+        numFailedTests: failed,
+        numSkippedTests: skipped,
+        success: failed === 0 && total > 0,
+        startTime: startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
 async function unitTestsWithProfile(
   profile: "default" | "slow-machine",
 ): Promise<UnitProfileResult> {
   fs.mkdirSync(testingDir, { recursive: true });
+  const unitFile = path.join(testingDir, "unit.json");
   const env =
     profile === "slow-machine"
       ? {
@@ -75,6 +168,7 @@ async function unitTestsWithProfile(
       : process.env;
 
   if (profile === "default") {
+    fs.rmSync(unitFile, { force: true });
     try {
       const { stdout } = await run(
         "bun",
@@ -87,23 +181,21 @@ async function unitTestsWithProfile(
           "--reporter",
           "json",
           "--outputFile.json",
-          path.join(testingDir, "unit.json"),
+          unitFile,
         ],
         { cwd: appDir, timeout: 60 * 60_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env },
       );
       console.log(stdout.slice(-2_000));
-      const raw = JSON.parse(
-        fs.readFileSync(path.join(testingDir, "unit.json"), "utf8"),
-      ) as { numTotalTests?: number; numFailedTests?: number };
+      const { total, failed } = readUnitCountsFrom(unitFile);
       return {
-        passed: (raw.numFailedTests ?? 0) === 0,
-        detail: `${raw.numTotalTests ?? 0} tests, ${raw.numFailedTests ?? 0} failed (default profile)`,
-        total: raw.numTotalTests ?? 0,
-        failed: raw.numFailedTests ?? 0,
+        passed: failed === 0 && total > 0,
+        detail: `${total} tests, ${failed} failed (default profile)`,
+        total,
+        failed,
       };
     } catch (error) {
       const output = error instanceof Error ? error.message : String(error);
-      const { total, failed } = readUnitCounts();
+      const { total, failed } = readUnitCountsFrom(unitFile);
       console.error(output.slice(-2_000));
       return {
         passed: false,
@@ -114,6 +206,7 @@ async function unitTestsWithProfile(
     }
   }
 
+  const startedAtMs = Date.now();
   const srcTest = path.join(appDir, "src", "__test__");
   const files = fs
     .readdirSync(srcTest)
@@ -122,14 +215,23 @@ async function unitTestsWithProfile(
   const chunkSize = 6;
   let total = 0;
   let failed = 0;
+  let skipped = 0;
   const failingChunks: string[] = [];
   for (let index = 0; index < files.length; index += chunkSize) {
     const chunk = files.slice(index, index + chunkSize);
+    const chunkFile = path.join(testingDir, `unit-chunk-${index}.json`);
+    fs.rmSync(chunkFile, { force: true });
     const chunkArgs = [
       "run",
       "vitest",
       "run",
       "--fileParallelism=false",
+      "--reporter",
+      "default",
+      "--reporter",
+      "json",
+      "--outputFile.json",
+      chunkFile,
       ...chunk.map((file) => path.join("src", "__test__", file)),
     ];
     try {
@@ -146,47 +248,20 @@ async function unitTestsWithProfile(
       console.error(output.slice(-1_200));
       failingChunks.push(chunk.join(","));
     }
-    const counts = readUnitCounts();
+    const counts = readUnitCountsFrom(chunkFile);
+    fs.rmSync(chunkFile, { force: true });
     total += counts.total;
     failed += counts.failed;
+    skipped += counts.skipped;
   }
-  writeMergedUnitCounts(total, failed);
+  const effectiveFailed = failed > 0 ? failed : failingChunks.length;
+  writeMergedUnitCounts(total, effectiveFailed, skipped, startedAtMs);
   return {
-    passed: failed === 0,
-    detail: `${total} tests, ${failed} failed across ${Math.ceil(files.length / chunkSize)} process-isolated chunks (slow-machine profile)${failingChunks.length > 0 ? `; failing chunks: ${failingChunks.join(" | ")}` : ""}`,
+    passed: effectiveFailed === 0 && total > 0,
+    detail: `${total} tests, ${effectiveFailed} failed across ${Math.ceil(files.length / chunkSize)} process-isolated chunks (slow-machine profile)${failingChunks.length > 0 ? `; failing chunks: ${failingChunks.join(" | ")}` : ""}`,
     total,
-    failed,
+    failed: effectiveFailed,
   };
-}
-
-/** Reads the last chunk's vitest JSON output, tolerating a missing file. */
-function readUnitCounts(): { total: number; failed: number } {
-  try {
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(testingDir, "unit.json"), "utf8"),
-    ) as { numTotalTests?: number; numFailedTests?: number };
-    return { total: raw.numTotalTests ?? 0, failed: raw.numFailedTests ?? 0 };
-  } catch {
-    return { total: 0, failed: 0 };
-  }
-}
-
-/** Rewrites unit.json as the run's merged totals so the report reads one number. */
-function writeMergedUnitCounts(total: number, failed: number): void {
-  fs.writeFileSync(
-    path.join(testingDir, "unit.json"),
-    `${JSON.stringify(
-      {
-        numTotalTests: total,
-        numFailedTests: failed,
-        numSkippedTests: 0,
-        success: failed === 0,
-        startTime: Date.now(),
-      },
-      null,
-      2,
-    )}\n`,
-  );
 }
 
 async function unitTests(): Promise<{ code: number; detail: string }> {
@@ -203,7 +278,10 @@ async function unitTests(): Promise<{ code: number; detail: string }> {
 }
 
 async function integrationTests(): Promise<number> {
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
   const srcTauri = path.join(appDir, "src-tauri");
+  fs.mkdirSync(testingDir, { recursive: true });
   try {
     const { stdout } = await run("cargo", ["test", "--features", "testkit"], {
       cwd: srcTauri,
@@ -211,26 +289,27 @@ async function integrationTests(): Promise<number> {
       windowsHide: true,
       maxBuffer: 64 * 1024 * 1024,
     });
-    const match = /test result: (\d+) passed; (\d+) failed; (\d+) ignored/.exec(stdout);
-    const [total, failed, ignored] = match
-      ? [Number(match[1]), Number(match[2]), Number(match[3])]
-      : [0, 1, 0];
+    const parsed = parseCargoTestSummary(stdout);
+    const failed = parsed.matched ? parsed.failed : 1;
+    const total = parsed.passed + parsed.failed;
     fs.writeFileSync(
       path.join(testingDir, "integration.json"),
       `${JSON.stringify(
         {
-          startedAt: new Date().toISOString(),
+          startedAt,
           finishedAt: new Date().toISOString(),
           suites: [
             {
               suite: "Rust tests (cargo test --features testkit)",
               executed: true,
-              passed: failed === 0,
+              passed: parsed.matched && failed === 0,
               total,
               failed,
-              skipped: ignored,
-              durationMs: 0,
-              detail: `${total} passed, ${failed} failed, ${ignored} ignored (live probes)`,
+              skipped: parsed.ignored,
+              durationMs: Date.now() - startedMs,
+              detail: parsed.matched
+                ? `${parsed.passed} passed, ${parsed.failed} failed, ${parsed.ignored} ignored (live probes)`
+                : "cargo test output contained no recognizable summary line",
               evidence: "cargo test output",
             },
           ],
@@ -239,24 +318,27 @@ async function integrationTests(): Promise<number> {
         2,
       )}\n`,
     );
-    return failed === 0 ? 0 : 1;
+    return parsed.matched && failed === 0 ? 0 : 1;
   } catch (error) {
-    const output = error instanceof Error ? error.message : String(error);
+    const execError = error as { stdout?: string; stderr?: string; message?: string };
+    const stdout = execError.stdout ?? "";
+    const parsed = parseCargoTestSummary(stdout);
+    const output = execError.stderr || execError.message || String(error);
     fs.writeFileSync(
       path.join(testingDir, "integration.json"),
       `${JSON.stringify(
         {
-          startedAt: new Date().toISOString(),
+          startedAt,
           finishedAt: new Date().toISOString(),
           suites: [
             {
               suite: "Rust tests (cargo test --features testkit)",
               executed: true,
               passed: false,
-              total: 0,
-              failed: 1,
-              skipped: 0,
-              durationMs: 0,
+              total: parsed.passed + parsed.failed,
+              failed: parsed.matched ? Math.max(parsed.failed, 1) : 1,
+              skipped: parsed.ignored,
+              durationMs: Date.now() - startedMs,
               detail: output.slice(-2_000),
               evidence: "cargo test output",
             },
@@ -283,28 +365,26 @@ async function main(): Promise<number> {
   for (const step of STEPS) {
     console.log(`\n=== ${step.name} ===`);
     let code: number;
-    try {
-      if (step.script === "vitest") {
-        const unit = await unitTests();
-        code = unit.code;
-        console.log(unit.detail);
-      } else if (step.script === "cargo") {
-        code = await integrationTests();
-      } else if (step.script === "wdio") {
-        code = await runStep("bun", ["run", "scripts/testing/e2e-chunked.ts"]);
-      } else if (step.name === "installer scenarios" && !(await installersExist())) {
-        console.log("installers missing; building them first (bun run build:win)…");
-        await runStep("bun", ["run", "build:win"], { timeout: 45 * 60_000 });
-        code = await runStep("bun", ["run", step.script]);
-      } else if (step.name === "visual regression" && !fs.existsSync(path.join(appDir, "e2e", "visual", "__baselines__", process.platform))) {
-        console.log("no baselines for this platform yet; capturing them (first run only)");
-        code = await runStep("bun", ["run", step.script, "--update-baseline"]);
-      } else {
-        code = await runStep("bun", ["run", step.script]);
-      }
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : String(error));
-      code = 1;
+    if (step.script === "vitest") {
+      const unit = await unitTests();
+      code = unit.code;
+      console.log(unit.detail);
+    } else if (step.script === "cargo") {
+      code = await integrationTests();
+    } else if (step.script === "wdio") {
+      code = await runStep("bun", ["run", "scripts/testing/e2e-chunked.ts"]);
+    } else if (step.name === "installer scenarios" && !(await installersExist())) {
+      console.log("installers missing; building them first (bun run build:win)…");
+      const buildCode = await runStep("bun", ["run", "build:win"], { timeout: 45 * 60_000 });
+      code = buildCode === 0 ? await runStep("bun", ["run", step.script]) : buildCode;
+    } else if (
+      step.name === "visual regression" &&
+      !fs.existsSync(path.join(appDir, "e2e", "visual", "__baselines__", process.platform))
+    ) {
+      console.log("no baselines for this platform yet; capturing them (first run only)");
+      code = await runStep("bun", ["run", step.script, "--update-baseline"]);
+    } else {
+      code = await runStep("bun", ["run", step.script]);
     }
     if (code === 0) {
       console.log(`--- ${step.name}: PASS`);
@@ -318,11 +398,11 @@ async function main(): Promise<number> {
   }
 
   console.log("\n=== report ===");
-  try {
-    await runStep("bun", ["run", "scripts/testing/report.ts"]);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+  const reportCode = await runStep("bun", ["run", "scripts/testing/report.ts", "--profile", "windows"]);
+  if (reportCode === 1) {
     failed += 1;
+  } else if (reportCode === 2 && blocked === 0) {
+    blocked += 1;
   }
 
   console.log(
@@ -334,4 +414,14 @@ async function main(): Promise<number> {
   return 0;
 }
 
-process.exitCode = await main();
+function isMainModule(metaUrl: string): boolean {
+  const invoked = process.argv[1];
+  if (!invoked) return false;
+  return path.resolve(fileURLToPath(metaUrl)) === path.resolve(invoked);
+}
+
+if (isMainModule(import.meta.url)) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}
