@@ -296,6 +296,6 @@ fn the_rust_terminal_app_renders_navigates_and_restores_the_terminal() {
 
 fn frames_tail(frames: &Arc<Mutex<String>>) -> String {
     let text = frames.lock().expect("frames lock").clone();
-    let start = text.len().saturating_sub(1200);
+    let start = text.floor_char_boundary(text.len().saturating_sub(1200));
     text[start..].to_string()
 }

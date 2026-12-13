@@ -12,7 +12,8 @@
 //! never launches the interactive app; `--json` keeps stdout pure data with
 //! nulls and reasons preserved; exit codes are 0 answered, 1 runtime
 //! failure, 2 usage error; diagnostics never enter stdout.
-
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod args;
 mod format;
@@ -150,17 +151,21 @@ pub fn run_from_args(
     }
     if invocation.command.is_empty() {
         if is_interactive() {
-            return run_tui_entry(make_backend);
+            return run_tui_entry(make_backend, invocation.json);
         }
         print!("{HELP_TEXT}");
         return EXIT_OK;
     }
     if invocation.command == "tui" {
         if is_interactive() {
-            return run_tui_entry(make_backend);
+            return run_tui_entry(make_backend, invocation.json);
         }
-        eprintln!("The interactive interface needs a terminal.");
-        return EXIT_FAILURE;
+        return emit(
+            &Outcome::failure(&Error::invalid_request(
+                "The interactive interface needs a terminal.",
+            )),
+            invocation.json,
+        );
     }
     if !args::COMMANDS.contains(&invocation.command.as_str()) {
         return emit(
@@ -170,17 +175,25 @@ pub fn run_from_args(
     }
 
     let Some(backend) = make_backend() else {
-        eprintln!("agentgauge: no usable data directory; cannot start.");
-        return EXIT_FAILURE;
+        return emit(
+            &Outcome::failure(&Error::storage(
+                "no usable data directory; cannot start",
+            )),
+            invocation.json,
+        );
     };
     let outcome = run_command(&backend, &invocation);
     emit(&outcome, invocation.json)
 }
 
-fn run_tui_entry(make_backend: &dyn Fn() -> Option<Arc<dyn Backend>>) -> i32 {
+fn run_tui_entry(make_backend: &dyn Fn() -> Option<Arc<dyn Backend>>, json: bool) -> i32 {
     let Some(backend) = make_backend() else {
-        eprintln!("agentgauge: no usable data directory; cannot start.");
-        return EXIT_FAILURE;
+        return emit(
+            &Outcome::failure(&Error::storage(
+                "no usable data directory; cannot start",
+            )),
+            json,
+        );
     };
     tui::run_tui(backend)
 }

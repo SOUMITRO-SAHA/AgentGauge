@@ -165,6 +165,7 @@ struct Model {
     stats: HashMap<ProviderKind, AccountUsage>,
     stats_provider: ProviderKind,
     stats_pending: bool,
+    stats_chosen: bool,
     onboarding: Option<OnboardingProgress>,
     error: Option<String>,
     help: bool,
@@ -186,6 +187,7 @@ impl Model {
             stats: HashMap::new(),
             stats_provider: ProviderKind::Codex,
             stats_pending: false,
+            stats_chosen: false,
             onboarding: None,
             error: None,
             help: false,
@@ -934,8 +936,8 @@ pub fn run_tui(backend: Arc<dyn Backend>) -> i32 {
     let mut last_refresh = Instant::now();
 
     let code = 'main: loop {
-        if event::poll(Duration::from_millis(100)).unwrap_or(false) {
-            match event::read() {
+        match event::poll(Duration::from_millis(100)) {
+            Ok(true) => match event::read() {
                 Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                     if handle_key(&mut model, &cmd_tx, key.code, key.modifiers) {
                         break 'main 0;
@@ -946,8 +948,11 @@ pub fn run_tui(backend: Arc<dyn Backend>) -> i32 {
                     host.resize(width, height);
                     dirty = true;
                 }
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 _ => {}
-            }
+            },
+            Ok(false) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
         loop {
             match msg_rx.try_recv() {
@@ -994,11 +999,13 @@ fn apply_msg(model: &mut Model, cmd_tx: &Sender<Cmd>, msg: Msg) {
             model.usage = Some(snapshots);
             model.error = None;
             if model.route == Route::Stats
+                && !model.stats_chosen
                 && !model.stats.contains_key(&model.stats_provider)
                 && !model.stats_pending
             {
                 if let Some(kind) = first_live {
                     model.stats_provider = kind;
+                    model.stats_chosen = true;
                 }
                 model.stats_pending = true;
                 let _ = cmd_tx.send(Cmd::LoadStats(model.stats_provider));
@@ -1034,7 +1041,7 @@ fn navigate(model: &mut Model, cmd_tx: &Sender<Cmd>, route: Route) {
             let _ = cmd_tx.send(Cmd::LoadAutomation);
         }
         Route::Stats => {
-            if model.stats.is_empty() {
+            if model.stats.is_empty() && !model.stats_chosen {
                 if let Some(usage) = &model.usage {
                     if let Some(first_live) = usage
                         .iter()
@@ -1044,6 +1051,7 @@ fn navigate(model: &mut Model, cmd_tx: &Sender<Cmd>, route: Route) {
                         .map(|snapshot| snapshot.provider)
                     {
                         model.stats_provider = first_live;
+                        model.stats_chosen = true;
                     }
                 }
             }
@@ -1263,6 +1271,7 @@ fn handle_key(
         }
         KeyCode::Left if model.route == Route::Stats => {
             model.error = None;
+            model.stats_chosen = true;
             model.stats_provider = cycle_provider(model.stats_provider, false);
             if !model.stats.contains_key(&model.stats_provider) {
                 model.stats_pending = true;
@@ -1272,6 +1281,7 @@ fn handle_key(
         }
         KeyCode::Right if model.route == Route::Stats => {
             model.error = None;
+            model.stats_chosen = true;
             model.stats_provider = cycle_provider(model.stats_provider, true);
             if !model.stats.contains_key(&model.stats_provider) {
                 model.stats_pending = true;
