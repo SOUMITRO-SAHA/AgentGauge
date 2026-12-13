@@ -14,48 +14,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use crate::shared::database::Database;
 use crate::shared::error::Error;
 
 /// The document key this store owns inside the shared database.
 const KEY: &str = "uiState";
 
-/// A renderer preference set.
-///
-/// Every field is optional: a missing document, a missing field, and "the user
-/// never chose" are the same state. Adding a field later defaults old
-/// documents rather than invalidating them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UiState {
-    /// The destination the renderer should reopen on, or none.
-    ///
-    /// Opaque here by design: the set of destinations belongs to the renderer's
-    /// navigation model, and duplicating it in Rust would create a second list
-    /// that can drift — the exact failure mode `OnboardingStep` already had
-    /// when its two lists disagreed.
-    pub last_route: Option<String>,
-}
-
-/// Largest accepted [`UiState::last_route`].
-///
-/// Routes are short fixed words; anything longer is not a route and must not
-/// turn the store into a dumping ground.
-const MAX_ROUTE_LEN: usize = 64;
-
-impl UiState {
-    /// Rejects a route value no renderer could have meant.
-    ///
-    /// The renderer re-validates on read as well — this bound is for storage,
-    /// so a compromised renderer cannot persist unbounded strings.
-    pub fn with_last_route(mut self, route: Option<String>) -> Self {
-        self.last_route =
-            route.filter(|value| !value.is_empty() && value.chars().count() <= MAX_ROUTE_LEN);
-        self
-    }
-}
+pub use agentgauge_core::dto::UiState;
 
 /// Reads and writes the renderer preferences.
 #[derive(Clone)]
@@ -198,7 +163,8 @@ mod tests {
 
     #[test]
     fn a_route_longer_than_any_route_word_is_dropped() {
-        let state = UiState::default().with_last_route(Some("x".repeat(MAX_ROUTE_LEN + 1)));
+        let state = UiState::default()
+            .with_last_route(Some("x".repeat(agentgauge_core::dto::MAX_ROUTE_LEN + 1)));
         assert_eq!(state.last_route, None, "unbounded strings must not persist");
     }
 

@@ -5,6 +5,10 @@ description = "AgentGauge desktop app and coding-harness usage monitor"
 authors = ["you"]
 edition = "2021"
 
+[workspace]
+members = ["crates/core", "crates/cli"]
+resolver = "2"
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -13,6 +17,21 @@ edition = "2021"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "agentgauge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# The desktop binary. On macOS/Linux it also dispatches the terminal
+# subcommands (`agentgauge status`, `agentgauge tui`, ...) before Tauri
+# starts, so one binary serves every surface.
+[[bin]]
+name = "agentgauge"
+path = "src/main.rs"
+
+# The Windows console carrier for the same terminal entry points. A
+# `windows_subsystem = "windows"` process cannot own a terminal (broken
+# pipes, no raw input), so on Windows the CLI/TUI live in this console
+# binary, built from the same crate and shipped beside `agentgauge.exe`.
+[[bin]]
+name = "agentgauge-cli"
+path = "crates/cli/agentgauge-cli.rs"
 
 [features]
 # Tauri's switch between "load devUrl from the Vite dev server" and "serve the
@@ -47,6 +66,12 @@ sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # same version, so this names an existing crate rather than adding one.
 # Approved by the user as part of the logger-service task.
 log = "0.4"
+# The shared wire types (`agentgauge-core`: domain, protocol, DTOs, and the
+# Backend seam) and the terminal client crate (`agentgauge-terminal-client`
+# in `crates/cli`, which carries the BetterTUI/crossterm dependencies so the
+# desktop binary only pays for them through the client it dispatches to).
+agentgauge-core = { path = "crates/core" }
+agentgauge-terminal-client = { path = "crates/cli" }
 # E2E testing plugins. Registered only under #[cfg(debug_assertions)] in
 # src/lib.rs, so they are compiled into debug builds but never activated in release.
 tauri-plugin-wdio = "1"
@@ -69,6 +94,13 @@ tauri = { version = "2", features = ["tray-icon"] }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
+
+[dev-dependencies]
+# The terminal E2E suite drives the compiled terminal binary through a real
+# pseudo-terminal: ConPTY on Windows, a POSIX pty on macOS. Dev-only, so the
+# shipped app never carries it.
+portable-pty = "0.9"
+serde_json = "1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

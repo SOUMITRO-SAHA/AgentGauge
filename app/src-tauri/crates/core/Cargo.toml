@@ -1,0 +1,14 @@
+[package]
+name = "agentgauge-core"
+version = "0.3.0"
+description = "AgentGauge wire types: domain, protocol, DTOs, and the backend seam"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "agentgauge_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

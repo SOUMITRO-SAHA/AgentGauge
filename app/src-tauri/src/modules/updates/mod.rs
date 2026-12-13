@@ -5,20 +5,13 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
 use crate::shared::error::Error;
 
 const TAP: &str = "soumitro-saha/agentgauge";
 const CASK: &str = "soumitro-saha/agentgauge/agentgauge";
 static UPGRADE_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum UpdateChannel {
-    Direct,
-    Homebrew,
-}
+pub use agentgauge_core::dto::UpdateChannel;
 
 pub fn channel() -> UpdateChannel {
     if installation().is_some() {

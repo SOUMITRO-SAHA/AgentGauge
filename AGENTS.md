@@ -154,6 +154,53 @@ widget schema never asks Swift to infer quota identity from a display label.
 - Place Rust code in the tier that owns it: a single caller's helper stays private in its module, 2+ consumers' primitives go in `src/shared/`, and reusable or dependency-heavy logic becomes a crate under `app/src-tauri/crates/`. Full architecture rules: [`rust.md`](.opencode/rules/rust.md).
 - Keep `app/bun.lock` and `app/src-tauri/Cargo.lock` in sync with dependency changes.
 
+## Terminal client and CLI
+
+The terminal client is a workspace crate, `app/src-tauri/crates/cli/`
+(package `agentgauge-terminal-client`: args, formatting, CLI dispatch,
+and the BetterTUI interactive app in `tui.rs`), built on the wire types in
+`app/src-tauri/crates/core/` (package `agentgauge-core`: domain, protocol,
+DTOs, and the `Backend` seam). The desktop binary dispatches its
+subcommands itself (`agentgauge status`, `agentgauge tui`, `--help`,
+`--version`) before Tauri starts; bare invocation still opens the GUI. On
+Windows — where a `windows_subsystem = "windows"` process cannot own a
+terminal — the same entry points ship as the console carrier binary
+`agentgauge-cli` (`app/src-tauri/crates/cli/agentgauge-cli.rs`, an
+app-package bin target). `agentgauge` therefore has three first-class
+surfaces — desktop, TUI, CLI — over one core:
+
+- **One capability implementation.** Both terminal surfaces run through
+  the core crate's `Backend` trait, implemented in `lib.rs` by
+  `commands::handle` against a headless `AppState` built from the same
+  stores and `agentgauge.db`. There is no IPC daemon, no socket, and no
+  second wire schema to drift: a new protocol capability reaches the
+  terminal by adding a match arm, and the compiler checks it. Never
+  re-implement a capability inside the terminal client, and never let
+  `crates/core` or `crates/cli` depend on the app crate (the dependency
+  arrow points app → cli → core only).
+- **BetterTUI means the Rust engine.** The interactive app builds on the
+  published `bettertui_engine` crate (pure Rust, statically linked); the
+  crate ships no widget kit, so `tui.rs` builds thin text nodes on engine
+  primitives. Do not reintroduce a JavaScript terminal client or a staged
+  native addon.
+- **Anything that spends quota stays behind explicit confirmation** in the
+  TUI and out of the CLI's read paths. Rollover monitors may be toggled
+  from the TUI behind confirmation (they send nothing); scheduled kickoff
+  opt-ins stay on the desktop's Automation screen. The `sendPing` rule in
+  this file applies unchanged.
+- **Terminal testing follows the same bar as the desktop:** pure
+  parsing/formatting logic ships with unit tests in the module, and
+  end-to-end behaviour is asserted in the PTY suite
+  (`cargo test --test terminal_pty -- --test-threads=1` in `app/src-tauri`),
+  which drives the compiled `agentgauge-cli` binary through a real
+  pseudo-terminal. Live keyboard walks (palette, confirms, resize) are
+  verified with `hc` (`hc run` / `hc keys` / `hc read --lines 0`) against
+  a sandbox `AGENTGAUGE_DATA_DIR`; ConPTY swallows Ctrl+P (0x11 is XON),
+  so the palette itself is proven there and in unit tests, not in the PTY.
+- JSON contract: `--json` mirrors the protocol shapes (including
+  Antigravity `windows` and `quotaGroups`), stdout stays ANSI-free and
+  parseable, errors are structured on stderr, exit codes are 0/1/2.
+
 ## Documentation and commits (strict)
 
 Binding on every task, with no exceptions beyond those named here:

@@ -8,9 +8,11 @@
 //! this module itself generates — so the app cannot be used as a generic URL
 //! opener, and the destinations a build can reach are auditable in one list.
 
-use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use crate::shared::error::{Error, ErrorKind};
 use crate::shared::platform::os_version;
@@ -27,44 +29,7 @@ const ALLOWED_PREFIXES: [&str; 3] = [
     "https://www.patreon.com/SOUMITROSAHA",
 ];
 
-/// What the Settings screen's About panel renders.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    /// This build's version, from the Tauri package info.
-    pub app_version: String,
-    /// The platform constant, e.g. `"macos"` — the renderer labels it.
-    pub os: String,
-    /// The architecture the binary was built for, e.g. `"aarch64"`.
-    pub arch: String,
-    /// The OS's own version string, when the platform reports one.
-    pub os_version: Option<String>,
-    /// The same facts as a short Markdown block, for pasting into an issue.
-    pub diagnostics: String,
-    pub links: AppLinks,
-}
-
-/// The outbound destinations this build offers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppLinks {
-    pub repository: String,
-    pub releases: String,
-    /// A new-issue URL with the diagnostics block prefilled into the form.
-    pub bug_report: String,
-    /// A new-issue URL for enhancement requests.
-    pub feature_request: String,
-    /// The live funding destinations, in display order.
-    pub funding: Vec<FundingLink>,
-}
-
-/// One place a reader can support the project.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FundingLink {
-    pub label: String,
-    pub url: String,
-}
+pub use agentgauge_core::dto::{AppInfo, AppLinks, FundingLink};
 
 /// Assembles the build facts and links for the Settings screen.
 pub fn app_info(app_version: &str) -> AppInfo {
@@ -119,13 +84,52 @@ fn diagnostics_block(app_version: &str, os: &str, os_version: Option<&str>, arch
 /// Anything the allowlist does not name is refused before the opener runs.
 pub fn open_link(app: &AppHandle, url: &str) -> Result<(), Error> {
     if !is_allowed(url) {
-        return Err(Error::invalid_request(
-            "That link is not one this app opens.",
-        ));
+        return Err(refused_link());
     }
     app.opener()
         .open_url(url, None::<&str>)
-        .map_err(|_| Error::new(ErrorKind::InvalidRequest, "The link could not be opened."))
+        .map_err(|_| link_open_failed())
+}
+
+/// Opens one of this app's own outbound links without a Tauri runtime.
+///
+/// The same allowlist as [`open_link`] guards it — the app is never a generic
+/// URL opener, whichever client asked. The OS's own opener handles the launch
+/// directly, so the headless IPC host behaves like the GUI.
+pub fn open_link_headless(url: &str) -> Result<(), Error> {
+    if !is_allowed(url) {
+        return Err(refused_link());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/D", "/C", "start", "", url]);
+        // CREATE_NO_WINDOW: the host is headless; a flashing console would be
+        // the only visible artifact of opening a link.
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    command.spawn().map(|_| ()).map_err(|_| link_open_failed())
+}
+
+fn refused_link() -> Error {
+    Error::invalid_request("That link is not one this app opens.")
+}
+
+fn link_open_failed() -> Error {
+    Error::new(ErrorKind::InvalidRequest, "The link could not be opened.")
 }
 
 fn is_allowed(url: &str) -> bool {

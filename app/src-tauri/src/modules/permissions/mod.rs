@@ -8,12 +8,7 @@ use crate::shared::error::Error;
 
 const KEY: &str = "volumeAccessConsent";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VolumeAccessStatus {
-    pub needs_consent: bool,
-    pub consented: bool,
-}
+pub use agentgauge_core::dto::VolumeAccessStatus;
 
 #[derive(Clone)]
 pub struct VolumeAccessStore {
