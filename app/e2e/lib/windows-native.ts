@@ -106,43 +106,92 @@ $result | ConvertTo-Json -Depth 4 -Compress
 `;
 
 /**
- * Opens the notification-area overflow flyout.
+ * Finds the AgentGauge notification-area button in the taskbar or overflow flyout.
  *
- * On recent Windows 11 builds the taskbar is not exposed to UIA under the
- * desktop root at all (no `Shell_TrayWnd`), so the robust path is the
- * keyboard one: Win+B focuses the hidden-icons chevron, Enter opens the
- * flyout, and the flyout window is then walkable. Returns the flyout element
- * variable name `$flyout` (or `$null`) plus `$root` for callers.
+ * Checks visible notification-area buttons (`NotifyItemIcon`) on `Shell_TrayWnd`
+ * first (in case the icon is pinned). If not visible there, invokes the
+ * `Show Hidden Icons` chevron via UIA `InvokePattern` (falling back to Win+B
+ * + Enter only when the chevron is unavailable) and searches the overflow
+ * island (`TopLevelWindowForOverflowXamlIsland` / `NotifyIconOverflowWindow`).
+ * Sets `$trayHost` (the taskbar or overflow container), `$openedOverflow`
+ * (whether ESC should close a flyout), and `$trayMatches` (matching tray
+ * elements).
  */
 const TRAY_OPEN_SNIPPET = `
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtra);' -Name Kbd -Namespace Win32Tray
-$release = 2
-[Win32Tray.Kbd]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
-[Win32Tray.Kbd]::keybd_event(0x42, 0, 0, [UIntPtr]::Zero)
-[Win32Tray.Kbd]::keybd_event(0x42, 0, $release, [UIntPtr]::Zero)
-[Win32Tray.Kbd]::keybd_event(0x5B, 0, $release, [UIntPtr]::Zero)
-Start-Sleep -Milliseconds 600
-[Win32Tray.Kbd]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero)
-[Win32Tray.Kbd]::keybd_event(0x0D, 0, $release, [UIntPtr]::Zero)
-Start-Sleep -Milliseconds 900
-
 $root = [System.Windows.Automation.AutomationElement]::RootElement
-$flyout = $null
-foreach ($className in @('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow', 'SystemTrayIcon')) {
-  $classCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, $className)
-  $candidate = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCondition)
-  if ($candidate) { $flyout = $candidate; break }
+$btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+$trayWnd = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Shell_TrayWnd')))
+$trayHost = $null
+$openedOverflow = $false
+$trayMatches = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
+
+if ($trayWnd) {
+  $visibleBtns = $trayWnd.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+  foreach ($btn in $visibleBtns) {
+    $aid = $btn.Current.AutomationId
+    $cls = $btn.Current.ClassName
+    $name = $btn.Current.Name
+    if (($aid -eq 'NotifyItemIcon' -or $cls -like 'SystemTray.*') -and $cls -notlike 'Taskbar.*' -and $name -and $name -match 'AgentGauge') {
+      $trayMatches.Add($btn)
+      $trayHost = $trayWnd
+    }
+  }
 }
-if (-not $flyout) {
-  $windowCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
-  $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $windowCondition)
-  foreach ($window in $windows) {
-    $offscreen = $false
-    try { $offscreen = $window.Current.BoundingRectangle.Width -le 0 } catch { $offscreen = $true }
-    if (-not $offscreen) { continue }
-    if ($window.Current.Name -eq '' -or $window.Current.Name -match 'Overflow|Tray|Notify') { $flyout = $window; break }
+
+if ($trayMatches.Count -eq 0) {
+  $chevron = $null
+  if ($trayWnd) {
+    foreach ($label in @('Show Hidden Icons', 'Notification Chevron')) {
+      $c = $trayWnd.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $label)))
+      if ($c) { $chevron = $c; break }
+    }
+  }
+  if ($chevron) {
+    try {
+      $chevron.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+      Start-Sleep -Milliseconds 700
+    } catch {}
+  } else {
+    Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtra);' -Name Kbd -Namespace Win32Tray
+    $release = 2
+    [Win32Tray.Kbd]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+    [Win32Tray.Kbd]::keybd_event(0x42, 0, 0, [UIntPtr]::Zero)
+    [Win32Tray.Kbd]::keybd_event(0x42, 0, $release, [UIntPtr]::Zero)
+    [Win32Tray.Kbd]::keybd_event(0x5B, 0, $release, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 600
+    [Win32Tray.Kbd]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero)
+    [Win32Tray.Kbd]::keybd_event(0x0D, 0, $release, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 900
+  }
+
+  $flyout = $null
+  foreach ($className in @('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow')) {
+    $classCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, $className)
+    $candidate = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCondition)
+    if ($candidate) { $flyout = $candidate; break }
+  }
+  if (-not $flyout) {
+    $windowCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+    $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $windowCondition)
+    foreach ($window in $windows) {
+      $offscreen = $false
+      try { $offscreen = $window.Current.BoundingRectangle.Width -le 0 } catch { $offscreen = $true }
+      if ($offscreen) { continue }
+      if ($window.Current.Name -match 'Overflow|Notify') { $flyout = $window; break }
+    }
+  }
+  if ($flyout) {
+    $trayHost = $flyout
+    $openedOverflow = $true
+    $ovAll = $flyout.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($element in $ovAll) {
+      $name = $element.Current.Name
+      if ($name -and $name -match 'AgentGauge') {
+        $trayMatches.Add($element)
+      }
+    }
   }
 }
 `;
@@ -150,18 +199,14 @@ if (-not $flyout) {
 const DUMP_TRAY = `
 ${TRAY_OPEN_SNIPPET}
 $result = New-Object System.Collections.Generic.List[object]
-if ($flyout) {
-  $all = $flyout.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-  foreach ($element in $all) {
-    $name = $element.Current.Name
-    if ($name -and $name -match 'AgentGauge') {
-      $rect = $element.Current.BoundingRectangle
-      $result.Add(@{ name = $name; automationId = $element.Current.AutomationId; className = $element.Current.ClassName; hasAgentGauge = $true; rect = @{ x = [int]$rect.X; y = [int]$rect.Y; width = [int]$rect.Width; height = [int]$rect.Height } })
-    }
-  }
+foreach ($element in $trayMatches) {
+  $rect = $element.Current.BoundingRectangle
+  $result.Add(@{ name = $element.Current.Name; automationId = $element.Current.AutomationId; className = $element.Current.ClassName; hasAgentGauge = $true; rect = @{ x = [int]$rect.X; y = [int]$rect.Y; width = [int]$rect.Width; height = [int]$rect.Height } })
+}
+if ($openedOverflow) {
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
 }
-Write-Output (@{ trayFound = [bool]$flyout; matches = $result } | ConvertTo-Json -Depth 4 -Compress)
+Write-Output (@{ trayFound = [bool]$trayHost; matches = $result } | ConvertTo-Json -Depth 4 -Compress)
 `;
 
 const INVOKE_TRAY_MENU = `
@@ -172,16 +217,16 @@ param(
 )
 Add-Type -AssemblyName System.Drawing
 ${TRAY_OPEN_SNIPPET}
-if (-not $flyout) { Write-Output (@{ found = $false } | ConvertTo-Json -Compress); exit 0 }
+if (-not $trayHost) { Write-Output (@{ found = $false } | ConvertTo-Json -Compress); exit 0 }
 
 $target = $null
-$all = $flyout.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($element in $all) {
-  $name = $element.Current.Name
-  if ($name -and $name -match 'AgentGauge') { $target = $element; break }
+foreach ($candidate in $trayMatches) {
+  $candidateRect = $candidate.Current.BoundingRectangle
+  if ($candidateRect.Width -gt 0 -and $candidateRect.Height -gt 0) { $target = $candidate; break }
 }
+if (-not $target -and $trayMatches.Count -gt 0) { $target = $trayMatches[0] }
 if (-not $target) {
-  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  if ($openedOverflow) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }
   Write-Output (@{ found = $false } | ConvertTo-Json -Compress)
   exit 0
 }
@@ -265,7 +310,8 @@ exit 0
 const SCREENSHOT_WINDOW = `
 param(
   [Parameter(Mandatory=$true)][string]$Title,
-  [Parameter(Mandatory=$true)][string]$OutPath
+  [Parameter(Mandatory=$true)][string]$OutPath,
+  [int]$TargetPid = 0
 )
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -273,13 +319,19 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
 $target = $null
 foreach ($window in $windows) {
+  $wpid = $window.Current.ProcessId
+  if ($TargetPid -gt 0 -and $wpid -ne $TargetPid) { continue }
   if ($window.Current.Name -match $Title) {
-    $proc = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
+    $proc = Get-Process -Id $wpid -ErrorAction SilentlyContinue
     if ($proc -and $proc.ProcessName -match 'agentgauge') { $target = $window; break }
   }
 }
-if (-not $target) { Write-Output (@{ found = $false } | ConvertTo-Json -Compress); exit 0 }
+if (-not $target) { Write-Output (@{ found = $false; reason = 'window not found' } | ConvertTo-Json -Compress); exit 0 }
 $rect = $target.Current.BoundingRectangle
+if ([double]::IsInfinity($rect.Width) -or [double]::IsNaN($rect.Width) -or [double]::IsInfinity($rect.Height) -or [double]::IsNaN($rect.Height) -or $rect.Width -le 0 -or $rect.Height -le 0) {
+  Write-Output (@{ found = $false; reason = 'window minimized or zero-sized' } | ConvertTo-Json -Compress)
+  exit 0
+}
 $width = [int]$rect.Width
 $height = [int]$rect.Height
 $bitmap = New-Object System.Drawing.Bitmap($width, $height)
@@ -289,6 +341,28 @@ $graphics.Dispose()
 $bitmap.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
 $bitmap.Dispose()
 Write-Output (@{ found = $true; path = $OutPath; width = $width; height = $height } | ConvertTo-Json -Compress)
+`;
+
+const SCREENSHOT_DESKTOP = `
+param(
+  [Parameter(Mandatory=$true)][string]$OutPath
+)
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$width = [int]$bounds.Width
+$height = [int]$bounds.Height
+if ($width -le 0 -or $height -le 0) {
+  Write-Output (@{ captured = $false; reason = 'empty display bounds' } | ConvertTo-Json -Compress)
+  exit 0
+}
+$bitmap = New-Object System.Drawing.Bitmap($width, $height)
+$graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+$graphics.CopyFromScreen([int]$bounds.X, [int]$bounds.Y, 0, 0, (New-Object System.Drawing.Size($width, $height)))
+$graphics.Dispose()
+$bitmap.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
+$bitmap.Dispose()
+Write-Output (@{ captured = $true; path = $OutPath; width = $width; height = $height } | ConvertTo-Json -Compress)
 `;
 
 const TASK_INFO = `
@@ -411,13 +485,21 @@ export async function trayAction(
 export async function screenshotWindowByTitle(
   titlePattern: string,
   outPath: string,
-): Promise<{ found: boolean; path?: string; width?: number; height?: number }> {
+  pid?: number,
+): Promise<{ found: boolean; path?: string; width?: number; height?: number; reason?: string }> {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  const stdout = await runScript(
-    "shot-window.ps1",
-    SCREENSHOT_WINDOW,
-    ["-Title", titlePattern, "-OutPath", outPath],
-  );
+  const args = ["-Title", titlePattern, "-OutPath", outPath];
+  if (pid !== undefined && pid > 0) args.push("-TargetPid", String(pid));
+  const stdout = await runScript("shot-window.ps1", SCREENSHOT_WINDOW, args);
+  return parseJson(stdout);
+}
+
+/** Captures the primary desktop screen for diagnostic evidence (e.g. taskbar absence). */
+export async function captureDesktopScreenshot(
+  outPath: string,
+): Promise<{ captured: boolean; path?: string; width?: number; height?: number; reason?: string }> {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const stdout = await runScript("shot-desktop.ps1", SCREENSHOT_DESKTOP, ["-OutPath", outPath]);
   return parseJson(stdout);
 }
 
