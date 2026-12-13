@@ -31,8 +31,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::domain::{ProviderKind, UsageSnapshot};
 use crate::shared::error::Error;
@@ -105,41 +103,7 @@ fn group_advanced(
     }
 }
 
-/// One sub's monitor state — what the wire carries and what the runner keeps.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutomationState {
-    /// Which sub this monitor watches.
-    pub kind: ProviderKind,
-    /// The monitor is running.
-    pub running: bool,
-    /// Epoch ms of the last successful poll.
-    pub last_polled_at: Option<i64>,
-    /// Epoch ms of the next scheduled poll. Never persisted: it is recomputed
-    /// the moment the monitor resumes.
-    pub next_poll_at: Option<i64>,
-    /// `resetsAt` of the window we last saw, so a change can be detected.
-    pub observed_resets_at: Option<i64>,
-    /// A fresh window was detected since it was last acknowledged.
-    pub rolled_over: bool,
-    /// Epoch ms at which the rollover was detected.
-    pub rolled_over_at: Option<i64>,
-}
-
-impl AutomationState {
-    /// The state before anything has been observed.
-    fn idle(kind: ProviderKind) -> Self {
-        Self {
-            kind,
-            running: false,
-            last_polled_at: None,
-            next_poll_at: None,
-            observed_resets_at: None,
-            rolled_over: false,
-            rolled_over_at: None,
-        }
-    }
-}
+pub use agentgauge_core::dto::AutomationState;
 
 /// Runs a named monitor body and yields its handle, so a stop can join it. A
 /// seam so lifecycle tests never spawn real threads against real CLIs.

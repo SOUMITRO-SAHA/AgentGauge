@@ -415,60 +415,9 @@ impl KickoffStore {
     }
 }
 
-/// What the renderer learns from one `kickoffState` request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KickoffView {
-    pub kind: ProviderKind,
-    pub enabled: bool,
-    /// The user's selection, if any — distinct from what would be sent.
-    pub model_id: Option<String>,
-    /// The model the next kickoff would actually use.
-    pub effective_model: String,
-    pub effort_id: String,
-    pub model_error: Option<String>,
-    /// Everything the picker may offer.
-    pub models: Vec<KickoffModelDto>,
-    /// Epoch ms of the next scheduled attempt, if one is armed.
-    pub next_kick_at: Option<i64>,
-    pub last_kick_at: Option<i64>,
-    pub last_accepted: Option<bool>,
-    pub last_detail: Option<String>,
-}
-
-/// One picker row on the wire. Owns its strings, unlike the shared catalog
-/// whose entries are static.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KickoffModelDto {
-    pub id: String,
-    pub label: String,
-    pub cheapest: bool,
-    pub efforts: Vec<KickoffEffortDto>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KickoffEffortDto {
-    pub id: String,
-    pub label: String,
-}
-
-/// Whether the system scheduler can run, and whether it is installed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SchedulerStatus {
-    pub supported: bool,
-    pub installed: bool,
-}
-
-/// The full kickoff overview: every sub plus the scheduler's status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KickoffOverview {
-    pub subscriptions: Vec<KickoffView>,
-    pub scheduler: SchedulerStatus,
-}
+pub use agentgauge_core::dto::{
+    KickoffEffortDto, KickoffModelDto, KickoffOverview, KickoffView, SchedulerStatus,
+};
 
 /// Builds the overview the renderer reads.
 ///

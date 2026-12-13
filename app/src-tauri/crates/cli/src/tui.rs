@@ -2,7 +2,7 @@
 //!
 //! One screen, five routes (Usage, Stats, Processes, Automation, Settings),
 //! keyboard first. All reads run on a worker thread against the in-process
-//! [`AppState`] through `commands::handle`, so the screen paints its loading
+//! `Backend::call`, so the screen paints its loading
 //! state immediately and a slow provider read never blocks input. Global
 //! keys never depend on focus: `1`–`5` switch routes, `Ctrl+P` opens the
 //! command palette, `r` refreshes, `?` explains the keys, `q` quits.
@@ -28,16 +28,13 @@ use bettertui_engine::tree::{Color, NodeId, NodeKind, Style};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
-use crate::modules::about::AppInfo;
-use crate::modules::automation::AutomationState;
-use crate::modules::commands::AppState;
-use crate::modules::kickoff::KickoffOverview;
-use crate::modules::onboarding::{OnboardingProgress, OnboardingStep};
-use crate::modules::process_insights::ProcessInsights;
-use crate::shared::domain::{AccountUsage, ProviderKind, UsageSnapshot};
-use crate::shared::protocol::AppRequest;
-
-use super::call;
+use agentgauge_core::domain::{AccountUsage, ProviderKind, UsageSnapshot};
+use agentgauge_core::dto::{
+    AppInfo, AutomationState, KickoffOverview, OnboardingProgress, OnboardingStep,
+    ProcessInsights,
+};
+use agentgauge_core::protocol::AppRequest;
+use agentgauge_core::Backend;
 use super::format::{format_usage_snapshot, process_lines, provider_label, stats_lines};
 
 /// The five routes, in tab order.
@@ -511,7 +508,10 @@ fn wrap_line(text: &str, width: usize) -> Vec<String> {
 }
 
 fn now_secs() -> i64 {
-    crate::shared::clock::Clock::now_ms(&crate::shared::clock::SystemClock) / 1000
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn screen_lines(model: &Model, width: u16) -> Vec<(String, LineKind)> {
@@ -826,54 +826,54 @@ fn cycle_provider(current: ProviderKind, forward: bool) -> ProviderKind {
 }
 
 /// Runs the worker loop: every read goes through `commands::handle`.
-fn run_worker(state: Arc<AppState>, cmds: Receiver<Cmd>, msgs: Sender<Msg>) {
+fn run_worker(backend: Arc<dyn Backend>, cmds: Receiver<Cmd>, msgs: Sender<Msg>) {
     while let Ok(cmd) = cmds.recv() {
         let msg = match cmd {
-            Cmd::LoadUsage => match call(&state, &AppRequest::ReadUsage) {
-                Ok(crate::shared::protocol::AppResponse::Usage { snapshots }) => {
+            Cmd::LoadUsage => match backend.call(&AppRequest::ReadUsage) {
+                Ok(agentgauge_core::protocol::AppResponse::Usage { snapshots }) => {
                     Msg::Usage(snapshots)
                 }
                 Ok(_) => Msg::Failed("unexpected usage response".to_string()),
                 Err(error) => Msg::Failed(error.message),
             },
-            Cmd::LoadInfo => match call(&state, &AppRequest::AppInfo) {
-                Ok(crate::shared::protocol::AppResponse::AppInfo { info }) => {
+            Cmd::LoadInfo => match backend.call(&AppRequest::AppInfo) {
+                Ok(agentgauge_core::protocol::AppResponse::AppInfo { info }) => {
                     Msg::Info(Box::new(info))
                 }
                 Ok(_) => Msg::Failed("unexpected app-info response".to_string()),
                 Err(error) => Msg::Failed(error.message),
             },
             Cmd::LoadAutomation => {
-                let monitors = call(&state, &AppRequest::AutomationState);
-                let kickoff = call(&state, &AppRequest::KickoffState);
+                let monitors = backend.call(&AppRequest::AutomationState);
+                let kickoff = backend.call(&AppRequest::KickoffState);
                 match (monitors, kickoff) {
                     (
-                        Ok(crate::shared::protocol::AppResponse::Automation { monitors }),
-                        Ok(crate::shared::protocol::AppResponse::Kickoff { state }),
+                        Ok(agentgauge_core::protocol::AppResponse::Automation { monitors }),
+                        Ok(agentgauge_core::protocol::AppResponse::Kickoff { state }),
                     ) => Msg::Automation(monitors, Box::new(state)),
                     (Err(error), _) => Msg::Failed(error.message),
                     (_, Err(error)) => Msg::Failed(error.message),
                     _ => Msg::Failed("unexpected automation response".to_string()),
                 }
             }
-            Cmd::LoadProcesses => match call(&state, &AppRequest::ProcessInsights) {
-                Ok(crate::shared::protocol::AppResponse::ProcessInsights { insights }) => {
+            Cmd::LoadProcesses => match backend.call(&AppRequest::ProcessInsights) {
+                Ok(agentgauge_core::protocol::AppResponse::ProcessInsights { insights }) => {
                     Msg::Processes(Box::new(insights))
                 }
                 Ok(_) => Msg::Failed("unexpected process response".to_string()),
                 Err(error) => Msg::Failed(error.message),
             },
             Cmd::LoadStats(kind) => {
-                match call(&state, &AppRequest::ReadAccountUsage { provider: kind }) {
-                    Ok(crate::shared::protocol::AppResponse::AccountUsage { usage }) => {
+                match backend.call(&AppRequest::ReadAccountUsage { provider: kind }) {
+                    Ok(agentgauge_core::protocol::AppResponse::AccountUsage { usage }) => {
                         Msg::Stats(kind, Ok(Box::new(usage)))
                     }
                     Ok(_) => Msg::Stats(kind, Err("unexpected stats response".to_string())),
                     Err(error) => Msg::Stats(kind, Err(error.message)),
                 }
             }
-            Cmd::LoadOnboarding => match call(&state, &AppRequest::OnboardingProgress) {
-                Ok(crate::shared::protocol::AppResponse::Onboarding { progress }) => {
+            Cmd::LoadOnboarding => match backend.call(&AppRequest::OnboardingProgress) {
+                Ok(agentgauge_core::protocol::AppResponse::Onboarding { progress }) => {
                     Msg::Onboarding(progress)
                 }
                 Ok(_) => Msg::Failed("unexpected onboarding response".to_string()),
@@ -885,10 +885,10 @@ fn run_worker(state: Arc<AppState>, cmds: Receiver<Cmd>, msgs: Sender<Msg>) {
                 } else {
                     AppRequest::StopAutomation { kind }
                 };
-                match call(&state, &request) {
-                    Ok(crate::shared::protocol::AppResponse::Automation { monitors }) => {
-                        match call(&state, &AppRequest::KickoffState) {
-                            Ok(crate::shared::protocol::AppResponse::Kickoff { state }) => {
+                match backend.call(&request) {
+                    Ok(agentgauge_core::protocol::AppResponse::Automation { monitors }) => {
+                        match backend.call(&AppRequest::KickoffState) {
+                            Ok(agentgauge_core::protocol::AppResponse::Kickoff { state }) => {
                                 Msg::Automation(monitors, Box::new(state))
                             }
                             _ => Msg::Failed(
@@ -901,8 +901,8 @@ fn run_worker(state: Arc<AppState>, cmds: Receiver<Cmd>, msgs: Sender<Msg>) {
                 }
             }
             Cmd::SetOnboarding { step, dismissed } => {
-                match call(&state, &AppRequest::SetOnboardingStep { step, dismissed }) {
-                    Ok(crate::shared::protocol::AppResponse::Onboarding { progress }) => {
+                match backend.call(&AppRequest::SetOnboardingStep { step, dismissed }) {
+                    Ok(agentgauge_core::protocol::AppResponse::Onboarding { progress }) => {
                         Msg::Onboarding(progress)
                     }
                     Ok(_) => Msg::Failed("unexpected onboarding response".to_string()),
@@ -917,14 +917,14 @@ fn run_worker(state: Arc<AppState>, cmds: Receiver<Cmd>, msgs: Sender<Msg>) {
 }
 
 /// Runs the interactive application until the user quits.
-pub fn run_tui(state: Arc<AppState>) -> i32 {
+pub fn run_tui(backend: Arc<dyn Backend>) -> i32 {
     let Some(mut host) = Host::new() else {
         eprintln!("agentgauge: the interactive interface needs a terminal.");
         return 1;
     };
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (msg_tx, msg_rx) = channel::<Msg>();
-    let worker_state = Arc::clone(&state);
+    let worker_state = Arc::clone(&backend);
     std::thread::spawn(move || run_worker(worker_state, cmd_rx, msg_tx));
 
     let mut model = Model::new();
@@ -988,7 +988,7 @@ fn apply_msg(model: &mut Model, cmd_tx: &Sender<Cmd>, msg: Msg) {
             let first_live = snapshots
                 .iter()
                 .find(|snapshot| {
-                    snapshot.freshness != crate::shared::domain::Freshness::Unavailable
+                    snapshot.freshness != agentgauge_core::domain::Freshness::Unavailable
                 })
                 .map(|snapshot| snapshot.provider);
             model.usage = Some(snapshots);
@@ -1039,7 +1039,7 @@ fn navigate(model: &mut Model, cmd_tx: &Sender<Cmd>, route: Route) {
                     if let Some(first_live) = usage
                         .iter()
                         .find(|snapshot| {
-                            snapshot.freshness != crate::shared::domain::Freshness::Unavailable
+                            snapshot.freshness != agentgauge_core::domain::Freshness::Unavailable
                         })
                         .map(|snapshot| snapshot.provider)
                     {

@@ -38,6 +38,14 @@ jobs:
         working-directory: app/src-tauri
         run: cargo test --features testkit --lib
 
+      - name: Run workspace crate tests
+        working-directory: app/src-tauri
+        run: cargo test -p agentgauge-core -p agentgauge-terminal-client
+
       - name: Lint Rust
         working-directory: app/src-tauri
         run: cargo clippy --features testkit --all-targets -- -D warnings
+
+      - name: Lint workspace crates
+        working-directory: app/src-tauri
+        run: cargo clippy -p agentgauge-core -p agentgauge-terminal-client --all-targets -- -D warnings

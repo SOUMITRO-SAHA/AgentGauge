@@ -5,6 +5,10 @@ description = "AgentGauge desktop app and coding-harness usage monitor"
 authors = ["you"]
 edition = "2021"
 
+[workspace]
+members = ["crates/core", "crates/cli"]
+resolver = "2"
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -27,7 +31,7 @@ path = "src/main.rs"
 # binary, built from the same crate and shipped beside `agentgauge.exe`.
 [[bin]]
 name = "agentgauge-cli"
-path = "cli/agentgauge-cli.rs"
+path = "crates/cli/agentgauge-cli.rs"
 
 [features]
 # Tauri's switch between "load devUrl from the Vite dev server" and "serve the
@@ -62,13 +66,12 @@ sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # same version, so this names an existing crate rather than adding one.
 # Approved by the user as part of the logger-service task.
 log = "0.4"
-# The interactive terminal app (`agentgauge tui`), migrated from the
-# TypeScript BetterTUI client to the published Rust engine crate. Pure Rust
-# by default (`napi` off: no Node addon is loaded), linked statically into
-# the binary - no staged native module. `crossterm` is the same version the
-# engine examples drive raw mode and input with.
-bettertui_engine = { version = "0.1.1", default-features = false }
-crossterm = "0.28"
+# The shared wire types (`agentgauge-core`: domain, protocol, DTOs, and the
+# Backend seam) and the terminal client crate (`agentgauge-terminal-client`
+# in `crates/cli`, which carries the BetterTUI/crossterm dependencies so the
+# desktop binary only pays for them through the client it dispatches to).
+agentgauge-core = { path = "crates/core" }
+agentgauge-terminal-client = { path = "crates/cli" }
 # E2E testing plugins. Registered only under #[cfg(debug_assertions)] in
 # src/lib.rs, so they are compiled into debug builds but never activated in release.
 tauri-plugin-wdio = "1"

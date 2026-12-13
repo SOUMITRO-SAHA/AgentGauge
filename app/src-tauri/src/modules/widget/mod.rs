@@ -55,6 +55,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use agentgauge_core::dto::SystemWidgetStatus;
+
 use serde::{Deserialize, Serialize};
 
 use crate::shared::bundle::bundle_root;
@@ -75,11 +77,6 @@ pub const WIDGET_KIND: &str = "AIStatsUsageWidget";
 /// so a mismatch shows as "no reading" rather than as numbers that may no longer
 /// mean what they claim.
 pub const SNAPSHOT_VERSION: u32 = 3;
-
-/// Desktop widgets require macOS 14. Below that only Notification Center widgets
-/// existed, and `chronod` will not load a modern widget extension.
-pub const MINIMUM_MACOS_MAJOR: u32 = 14;
-pub const MINIMUM_MACOS_VERSION: &str = "14.0";
 
 /// The release snapshot file's name inside AgentGauge's application-support directory.
 ///
@@ -666,163 +663,34 @@ pub fn now_secs() -> i64 {
 // Status: what the setup guide needs to know
 // ---------------------------------------------------------------------------
 
-/// One step of the system's own widget setup procedure.
-///
-/// The steps are specific to the running macOS release because the procedure
-/// genuinely differs: on macOS 26+ a widget can also be added to the menu bar,
-/// which did not exist before.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetupStep {
-    pub title: String,
-    pub detail: String,
-}
-
-/// The system widget system for the current platform.
-///
-/// Serialised as a plain string so the client can render it without an enum
-/// round-trip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WidgetSystem {
-    /// macOS WidgetKit.
-    WidgetKit,
-    /// No system widget mechanism is implemented for this platform yet.
-    None,
-}
-
-/// Everything the setup guide renders.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SystemWidgetStatus {
-    /// Whether a system widget can be used on this machine at all.
-    pub supported: bool,
-    pub system: WidgetSystem,
-    /// The running macOS release, when the platform is macOS.
-    pub os_version: Option<String>,
-    pub minimum_version: String,
-    /// Whether this build ships the extension source.
-    pub extension_bundled: bool,
-    /// Whether the extension is present inside the running bundle.
-    ///
-    /// `false` during `tauri dev`, which runs the raw binary with no `.app`
-    /// around it. That is a fact about the build, not a failure.
-    pub extension_present: bool,
-    /// Whether a snapshot has been published for the widget to read.
-    pub snapshot_written: bool,
-    /// Whether WidgetKit reports a user-configured instance of this build's
-    /// widget.
-    ///
-    /// `None` means the system query was unavailable; it is never treated as
-    /// an answer that the widget is not configured.
-    pub configured: Option<bool>,
-    /// Every AgentGauge widget kind placed on this Mac.
-    ///
-    /// This build's own answer from WidgetCenter, plus the kinds a sibling
-    /// build's widget left a fresh placement receipt for — receipts for this
-    /// build's own kind are dropped once the query has answered, because
-    /// WidgetCenter reports a removal immediately and the receipt outlives it by
-    /// the whole freshness window. This is what the setup action keys off: a
-    /// widget the user can see on screen must not be reported as needing setup,
-    /// and a widget they removed must not keep the action away.
-    pub placed_kinds: Vec<String>,
-    /// Whether the widget can also live in the menu bar (macOS 26+).
-    pub menu_bar_available: bool,
-    /// The procedure, empty when there is nothing to do.
-    pub setup: Vec<SetupStep>,
-    /// Why the widget is unavailable. Present only when `supported` is false.
-    pub reason: Option<String>,
-}
-
-impl SystemWidgetStatus {
-    /// Detects the status of a specific build.
-    ///
-    /// Every input is injected so this is testable without a Mac, a bundle, or a
-    /// home directory.
-    pub fn detect(
-        platform: &str,
-        os_version: Option<&str>,
-        extension_present: bool,
-        snapshot_written: bool,
-    ) -> Self {
-        let is_macos = platform.eq_ignore_ascii_case("macos");
-        let os = os_version.and_then(parse_version);
-        let major = os.map(|(major, _)| major);
-
-        let supported = is_macos && major.is_some_and(|m| m >= MINIMUM_MACOS_MAJOR);
-
-        let mut reason = None;
-        if !is_macos {
-            reason = Some(
-                "The system widget is implemented for macOS only. This build has no equivalent \
-                 for your platform yet."
-                    .to_string(),
-            );
-        } else if major.is_none() {
-            reason = Some("Could not determine the macOS version.".to_string());
-        } else if !supported {
-            reason = Some(format!(
-                "Desktop widgets need macOS {MINIMUM_MACOS_VERSION} or newer."
-            ));
-        }
-
-        let menu_bar_available = major.is_some_and(|m| m >= 26);
-
-        let setup = if supported {
-            setup_steps(extension_present, snapshot_written, menu_bar_available)
-        } else {
-            Vec::new()
-        };
-
-        Self {
-            supported,
-            system: if is_macos {
-                WidgetSystem::WidgetKit
-            } else {
-                WidgetSystem::None
-            },
-            os_version: os_version.map(str::to_string),
-            minimum_version: MINIMUM_MACOS_VERSION.to_string(),
-            extension_bundled: true,
-            extension_present,
-            snapshot_written,
-            configured: None,
-            placed_kinds: Vec::new(),
-            menu_bar_available,
-            setup,
-            reason,
-        }
-    }
-
-    /// Detects the status for the running build.
-    pub fn current() -> Self {
-        let store = SnapshotStore::from_env();
-        let extension_present = extension_is_embedded();
-        let mut status = Self::detect(
-            std::env::consts::OS,
-            macos_version().as_deref(),
-            extension_present,
-            store.is_some_and(|s| s.has_snapshot()),
-        );
-        let mut configured_kinds = Vec::new();
-        if status.supported && extension_present {
-            if let Some(answer) = widget_configuration_status() {
-                status.configured = answer.configured;
-                configured_kinds = answer.kinds;
-            }
-        } else {
-            log::debug!(
-                "widget configuration not queried: supported={} extension_present={}",
-                status.supported,
-                extension_present
-            );
-        }
-        status.placed_kinds = placed_kinds(status.configured, &configured_kinds);
-        status
-    }
-}
-
 /// Every AgentGauge widget kind placed on this Mac.
+/// Detects the status for the running build.
+pub fn current_widget_status() -> SystemWidgetStatus {
+    let store = SnapshotStore::from_env();
+    let extension_present = extension_is_embedded();
+    let mut status = SystemWidgetStatus::detect(
+        std::env::consts::OS,
+        macos_version().as_deref(),
+        extension_present,
+        store.is_some_and(|s| s.has_snapshot()),
+    );
+    let mut configured_kinds = Vec::new();
+    if status.supported && extension_present {
+        if let Some(answer) = widget_configuration_status() {
+            status.configured = answer.configured;
+            configured_kinds = answer.kinds;
+        }
+    } else {
+        log::debug!(
+            "widget configuration not queried: supported={} extension_present={}",
+            status.supported,
+            extension_present
+        );
+    }
+    status.placed_kinds = placed_kinds(status.configured, &configured_kinds);
+    status
+}
+
 ///
 /// Receipts are read whatever the query did: an unbundled build cannot ask
 /// WidgetKit, and a sibling build's placed widget is exactly the case receipts
@@ -881,74 +749,9 @@ fn unix_seconds() -> i64 {
         .unwrap_or_default()
 }
 
-/// The setup procedure, worded to match what macOS actually shows.
-fn setup_steps(extension_present: bool, snapshot_written: bool, menu_bar: bool) -> Vec<SetupStep> {
-    let mut steps = Vec::new();
-
-    if !extension_present {
-        steps.push(SetupStep {
-            title: "Open the packaged app, not the dev server".to_string(),
-            detail: format!(
-                "This executable has no app bundle around it, so it carries no widget \
-                 extension and cannot detect one. Run `bun run build:mac` in `app/` and open \
-                 {} — the build embeds the widget extension into the app.",
-                "AgentGauge.app"
-            ),
-        });
-        return steps;
-    }
-
-    steps.push(SetupStep {
-        title: "Open the widget gallery".to_string(),
-        detail: "Right-click the desktop and choose Edit Widgets. Notification Center works too: \
-                 click the clock, then Add Widgets."
-            .to_string(),
-    });
-    steps.push(SetupStep {
-        title: "Find AgentGauge".to_string(),
-        detail: "Search for “AgentGauge” in the gallery.".to_string(),
-    });
-    steps.push(SetupStep {
-        title: "Choose a size and drag it in".to_string(),
-        detail: if menu_bar {
-            "Small, Medium and Large all show the 5-hour window and the weekly limit. On macOS 26 \
-             or newer you can also add it to the menu bar from Control Center settings."
-                .to_string()
-        } else {
-            "Small, Medium and Large all show the 5-hour window and the weekly limit.".to_string()
-        },
-    });
-
-    if !snapshot_written {
-        steps.push(SetupStep {
-            title: "Refresh the reading".to_string(),
-            detail: "The widget is showing its placeholder because no usage reading has been \
-                     published yet. Open the app and refresh usage, then wait for the next widget \
-                     refresh."
-                .to_string(),
-        });
-    }
-
-    steps
-}
-
 // ---------------------------------------------------------------------------
 // Probing the host machine
 // ---------------------------------------------------------------------------
-
-/// Parses `"14.0"` into `(14, 0)`.
-///
-/// Only the first two numeric components are considered, so a build suffix like
-/// `"27.0.1"` does not fail to parse.
-pub fn parse_version(version: &str) -> Option<(u32, u32)> {
-    let mut parts = version.trim().split('.');
-    let major = parts.next()?.parse::<u32>().ok()?;
-    let minor = parts
-        .next()
-        .and_then(|p| p.parse::<u32>().ok())
-        .unwrap_or(0);
-    Some((major, minor))
-}
 
 /// Whether the widget extension is inside the bundle of the running binary.
 pub fn extension_is_embedded() -> bool {
@@ -1211,6 +1014,7 @@ pub fn request_timeline_reload() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agentgauge_core::dto::{parse_version, WidgetSystem};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("agentgauge-widget-test-{name}"));

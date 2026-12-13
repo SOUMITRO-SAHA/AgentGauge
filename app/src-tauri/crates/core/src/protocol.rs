@@ -13,20 +13,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::modules::about::AppInfo;
-use crate::modules::automation::AutomationState;
-use crate::modules::cli_detection::CliToolStatus;
-use crate::modules::kickoff::KickoffOverview;
-use crate::modules::onboarding::{OnboardingProgress, OnboardingStep};
-use crate::modules::permissions::VolumeAccessStatus;
-use crate::modules::process_insights::ProcessInsights as ProcessInsightsReport;
-use crate::modules::updates::UpdateChannel;
-use crate::modules::widget::SystemWidgetStatus;
-use crate::shared::domain::{
+use crate::domain::{
     AccountUsage, CodingSubscription, LocalUsage, PlanKind, ProviderKind, UsageSnapshot,
 };
-use crate::shared::error::Error;
-use crate::shared::provider::{PingOutcome, ProviderStatus};
+use crate::dto::{
+    AppInfo, AutomationState, CliToolStatus, KickoffOverview, OnboardingProgress,
+    OnboardingStep, PingOutcome, ProcessInsights as ProcessInsightsReport, ProviderStatus,
+    SystemWidgetStatus, UiState, UpdateChannel, VolumeAccessStatus,
+};
+use crate::error::Error;
 
 /// Protocol version. Bumped only for a breaking change; the client reads it so
 /// a mismatched renderer and binary is diagnosable rather than mysterious.
@@ -282,7 +277,7 @@ pub enum AppResponse {
     },
     /// The renderer's persisted preferences.
     UiState {
-        state: crate::modules::settings::UiState,
+        state: UiState,
     },
     /// A request that could not be satisfied.
     Failure {
@@ -293,8 +288,8 @@ pub enum AppResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared::domain::CredentialOrigin;
-    use crate::shared::error::ErrorKind;
+    use crate::domain::CredentialOrigin;
+    use crate::error::ErrorKind;
 
     #[test]
     fn a_request_round_trips_through_the_envelope() {

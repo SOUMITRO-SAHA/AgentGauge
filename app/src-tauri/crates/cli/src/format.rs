@@ -6,12 +6,12 @@
 //! by unit tests. Missing data stays missing: nulls and reasons are
 //! rendered, never flattened into fake zeros.
 
-use crate::modules::automation::AutomationState;
-use crate::modules::cli_detection::CliToolStatus;
-use crate::modules::kickoff::KickoffOverview;
-use crate::modules::process_insights::ProcessInsights;
-use crate::shared::domain::{AccountUsage, Freshness, ProviderKind, UsageSnapshot, UsageWindow};
-use crate::shared::provider::ProviderStatus;
+use agentgauge_core::domain::{
+    AccountUsage, Freshness, ProviderKind, UsageSnapshot, UsageWindow,
+};
+use agentgauge_core::dto::{
+    AutomationState, CliToolStatus, KickoffOverview, ProcessInsights, ProviderStatus,
+};
 
 /// The long display label each provider gets in terminal text.
 pub fn provider_label(kind: ProviderKind) -> &'static str {
@@ -322,7 +322,7 @@ pub fn doctor_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared::domain::{QuotaGroup, UsagePermission};
+    use agentgauge_core::domain::{QuotaGroup, UsagePermission};
 
     fn window(label: &str, used: i32, resets_at: i64) -> UsageWindow {
         UsageWindow::new(label, used, Some(300), Some(resets_at))

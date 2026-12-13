@@ -1,0 +1,21 @@
+[package]
+name = "agentgauge-terminal-client"
+version = "0.3.0"
+description = "AgentGauge interactive terminal app and non-interactive CLI"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "agentgauge_terminal_client"
+path = "src/lib.rs"
+
+[dependencies]
+agentgauge-core = { path = "../core" }
+# The interactive terminal app (`agentgauge tui`) on BetterTUI's published
+# Rust engine crate. Pure Rust by default (`napi` off: no Node addon is
+# loaded), linked statically - no staged native module. `crossterm` is the
+# same version the engine examples drive raw mode and input with.
+bettertui_engine = { version = "0.1.1", default-features = false }
+crossterm = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

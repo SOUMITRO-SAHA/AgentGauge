@@ -408,7 +408,7 @@ pub struct LocalPricing {
 /// The bundled price list, parsed. `None` when it cannot be parsed at all,
 /// which leaves every model unpriced rather than pricing against nothing.
 pub fn bundled_price_catalog() -> Option<serde_json::Value> {
-    serde_json::from_str(include_str!("../../../public/price_list.json")).ok()
+    serde_json::from_str(include_str!("../../../../public/price_list.json")).ok()
 }
 
 /// The pure rule, with the catalog already read.
@@ -453,7 +453,7 @@ pub fn price_local_models(models: &mut [LocalModelUsage], provider_id: &str) -> 
     price_local_models_with_catalog(
         models,
         provider_id,
-        include_str!("../../../public/price_list.json"),
+        include_str!("../../../../public/price_list.json"),
     )
 }
 
@@ -792,13 +792,13 @@ pub fn rank_kickoff_models(
     rank_kickoff_models_with_catalog(
         kind,
         models,
-        include_str!("../../../public/price_list.json"),
+        include_str!("../../../../public/price_list.json"),
     )
 }
 
 pub fn kickoff_model_label(provider_id: &str, model_id: &str) -> String {
     let Ok(catalog) =
-        serde_json::from_str::<serde_json::Value>(include_str!("../../../public/price_list.json"))
+        serde_json::from_str::<serde_json::Value>(include_str!("../../../../public/price_list.json"))
     else {
         return model_id.to_string();
     };

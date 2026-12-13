@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::shared::database::Database;
 use crate::shared::error::Error;
@@ -22,110 +22,7 @@ use crate::shared::error::Error;
 /// The document key this store owns inside the shared database.
 const KEY: &str = "onboarding";
 
-/// A step in the demonstration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OnboardingStep {
-    /// What the app is for.
-    Welcome,
-    /// Live status of the provider.
-    StatusCheck,
-    /// The 5-hour window and how rollover is detected.
-    WindowRollover,
-    /// Setting up the desktop widget.
-    Widget,
-    /// Automation preferences.
-    Automation,
-    Done,
-}
-
-impl OnboardingStep {
-    /// Ordinal used for progress arithmetic. Stable: persisted state stores
-    /// the step, so reordering this changes meaning.
-    ///
-    /// Ordinal used for progress arithmetic, exposed over IPC so the renderer
-    /// can show "step 3 of 6" without duplicating the ordering.
-    pub const fn index(self) -> u8 {
-        match self {
-            Self::Welcome => 0,
-            Self::StatusCheck => 1,
-            Self::WindowRollover => 2,
-            Self::Widget => 3,
-            Self::Automation => 4,
-            Self::Done => 5,
-        }
-    }
-
-    /// Every step in order.
-    pub const ALL: [OnboardingStep; 6] = [
-        Self::Welcome,
-        Self::StatusCheck,
-        Self::WindowRollover,
-        Self::Widget,
-        Self::Automation,
-        Self::Done,
-    ];
-
-    /// Parses a persisted string, defaulting to the first step so a corrupt
-    /// document cannot strand the user past the end.
-    pub fn from_wire(value: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|step| step.as_wire() == value)
-            .unwrap_or(Self::Welcome)
-    }
-
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::Welcome => "welcome",
-            Self::StatusCheck => "statusCheck",
-            Self::WindowRollover => "windowRollover",
-            Self::Widget => "widget",
-            Self::Automation => "automation",
-            Self::Done => "done",
-        }
-    }
-}
-
-/// Persisted onboarding progress.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OnboardingState {
-    /// The furthest step reached.
-    pub step: OnboardingStep,
-    /// The user dismissed the flow before reaching the end.
-    pub dismissed: bool,
-}
-
-impl OnboardingState {
-    /// Whether the flow should be shown on launch.
-    ///
-    /// Reaching the end counts as dismissed, so the flow does not reappear for
-    /// a user who completed it rather than skipped it.
-    pub fn should_show(&self) -> bool {
-        !self.dismissed && self.step != OnboardingStep::Done
-    }
-}
-
-/// Progress shaped for a progress indicator.
-///
-/// The renderer must not reimplement the step ordering: doing so would let the
-/// two drift and silently mis-report progress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OnboardingProgress {
-    pub step: OnboardingStep,
-    pub dismissed: bool,
-    /// Zero-based position of `step`.
-    pub index: u8,
-    /// Number of steps in the flow.
-    pub total: u8,
-    /// Whether the flow should be shown on launch.
-    ///
-    /// Decided in Rust so the rule sits beside the persisted state and the
-    /// renderer cannot disagree about when the flow reappears.
-    pub visible: bool,
-}
+pub use agentgauge_core::dto::{OnboardingProgress, OnboardingState, OnboardingStep};
 
 /// Reads and writes the onboarding state.
 #[derive(Clone)]

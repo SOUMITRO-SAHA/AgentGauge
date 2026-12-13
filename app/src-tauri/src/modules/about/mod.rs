@@ -8,7 +8,6 @@
 //! this module itself generates — so the app cannot be used as a generic URL
 //! opener, and the destinations a build can reach are auditable in one list.
 
-use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -30,44 +29,7 @@ const ALLOWED_PREFIXES: [&str; 3] = [
     "https://www.patreon.com/SOUMITROSAHA",
 ];
 
-/// What the Settings screen's About panel renders.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    /// This build's version, from the Tauri package info.
-    pub app_version: String,
-    /// The platform constant, e.g. `"macos"` — the renderer labels it.
-    pub os: String,
-    /// The architecture the binary was built for, e.g. `"aarch64"`.
-    pub arch: String,
-    /// The OS's own version string, when the platform reports one.
-    pub os_version: Option<String>,
-    /// The same facts as a short Markdown block, for pasting into an issue.
-    pub diagnostics: String,
-    pub links: AppLinks,
-}
-
-/// The outbound destinations this build offers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppLinks {
-    pub repository: String,
-    pub releases: String,
-    /// A new-issue URL with the diagnostics block prefilled into the form.
-    pub bug_report: String,
-    /// A new-issue URL for enhancement requests.
-    pub feature_request: String,
-    /// The live funding destinations, in display order.
-    pub funding: Vec<FundingLink>,
-}
-
-/// One place a reader can support the project.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FundingLink {
-    pub label: String,
-    pub url: String,
-}
+pub use agentgauge_core::dto::{AppInfo, AppLinks, FundingLink};
 
 /// Assembles the build facts and links for the Settings screen.
 pub fn app_info(app_version: &str) -> AppInfo {

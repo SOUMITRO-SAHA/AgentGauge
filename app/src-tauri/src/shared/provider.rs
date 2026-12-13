@@ -4,27 +4,12 @@
 //! `automation` and `widget` depend on the *trait* and never on a sibling
 //! module's internals. Adding a provider must not require editing either.
 
-use serde::{Deserialize, Serialize};
-
 use crate::shared::domain::{
     AccountUsage, KickoffModelInfo, LocalUsage, ProviderKind, UsageSnapshot,
 };
 use crate::shared::error::Error;
 
-/// What a provider can tell us about itself, checked before anything else.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderStatus {
-    pub kind: ProviderKind,
-    /// The executable we expect to find, for the error message.
-    pub executable: String,
-    /// Whether the executable resolves and reports a version.
-    pub installed: bool,
-    /// Reported version string, when we could read one.
-    pub version: Option<String>,
-    /// Why the provider is unusable. Present whenever `installed` is false.
-    pub reason: Option<String>,
-}
+pub use agentgauge_core::dto::{PingOutcome, ProviderStatus};
 
 /// A read-only capability: read usage, optionally send a minimal prompt.
 ///
@@ -71,18 +56,4 @@ pub trait Provider: Send + Sync {
     fn kickoff_models(&self) -> Result<Vec<KickoffModelInfo>, Error>;
 
     fn send_kickoff(&self, prompt: &str, model: &str, effort: &str) -> Result<PingOutcome, Error>;
-}
-
-/// The result of a ping, including the fresh reading that followed it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PingOutcome {
-    pub accepted: bool,
-    /// The provider's reply text, truncated. Empty when the turn produced no
-    /// agent message.
-    pub reply: String,
-    /// A reading taken after the turn, so the caller can see the effect.
-    pub usage: Option<UsageSnapshot>,
-    /// Why a ping was refused, when `accepted` is false.
-    pub reason: Option<String>,
 }

@@ -25,7 +25,7 @@ use crate::modules::process_insights;
 use crate::modules::providers::{ProviderRegistry, PING_PROMPT};
 use crate::modules::settings::SettingsStore;
 use crate::modules::updates;
-use crate::modules::widget::{now_secs, SnapshotStore, SystemWidgetStatus};
+use crate::modules::widget::{now_secs, SnapshotStore};
 use crate::shared::domain::{CodingSubscription, ProviderKind, UsageSnapshot};
 use crate::shared::error::{Error, ErrorKind};
 use crate::shared::protocol::{AppRequest, AppResponse, PROTOCOL_VERSION};
@@ -353,7 +353,7 @@ pub(crate) fn handle(
         }
 
         AppRequest::SystemWidgetStatus => Ok(AppResponse::SystemWidget {
-            status: SystemWidgetStatus::current(),
+            status: crate::modules::widget::current_widget_status(),
         }),
 
         AppRequest::VolumeAccess => Ok(AppResponse::VolumeAccess {

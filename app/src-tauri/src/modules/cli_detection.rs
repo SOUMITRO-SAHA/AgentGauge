@@ -5,50 +5,13 @@
 
 use std::process::Stdio;
 
-use serde::{Deserialize, Serialize};
-
 use crate::shared::executable::{self, ResolvedExecutable};
 
 const CODEX_PATH_OVERRIDE: &str = "AGENTGAUGE_CODEX_PATH";
 const OPENCODE_PATH_OVERRIDE: &str = "AGENTGAUGE_OPENCODE_PATH";
 const ANTIGRAVITY_PATH_OVERRIDE: &str = "AGENTGAUGE_ANTIGRAVITY_PATH";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CliTool {
-    Codex,
-    OpenCode,
-    Antigravity,
-}
-
-impl CliTool {
-    const fn executable(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Antigravity => "agy",
-        }
-    }
-
-    const fn display_name(self) -> &'static str {
-        match self {
-            Self::Codex => "Codex CLI",
-            Self::OpenCode => "OpenCode CLI",
-            Self::Antigravity => "Antigravity CLI",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CliToolStatus {
-    pub tool: CliTool,
-    pub display_name: String,
-    pub executable: String,
-    pub installed: bool,
-    pub version: Option<String>,
-    pub reason: Option<String>,
-}
+pub use agentgauge_core::dto::{CliTool, CliToolStatus};
 
 /// Runs only each CLI's version command; no agent session or server is started.
 pub fn detect() -> Vec<CliToolStatus> {

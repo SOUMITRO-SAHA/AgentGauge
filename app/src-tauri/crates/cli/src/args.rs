@@ -5,7 +5,7 @@
 //! and `--provider` / `--days` take values. Parsing never touches the
 //! backend, so help, version, and usage errors answer offline.
 
-use crate::shared::domain::ProviderKind;
+use agentgauge_core::domain::ProviderKind;
 
 /// Every command the CLI answers to, plus the interactive launch.
 pub const COMMANDS: [&str; 11] = [
